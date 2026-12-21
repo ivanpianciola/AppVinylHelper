@@ -1,0 +1,32 @@
+# Genera el proyecto de Xcode con:  brew install xcodegen && cd App && xcodegen
+name: VinylBPM
+options:
+  bundleIdPrefix: com.personal
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  BPMCore:
+    path: ..
+targets:
+  VinylBPM:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: BPMCore
+        product: BPMCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.vinylbpm
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: VinylBPM
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "VinylBPM escucha la música para medir el tempo en tiempo real. El audio no se graba ni sale del teléfono."
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
