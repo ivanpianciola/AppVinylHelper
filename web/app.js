@@ -215,7 +215,10 @@ function onTap() {
       const P = tapPhase.period, last = tapTimes.at(-1), recent = tapTimes.slice(-8);
       tapPhase.anchor = last + recent.reduce((s, x) => s + wrap(x - last, P), 0) / recent.length;
       // ¿Cuánto difiere la fase automática de tus toques? Se aplica al volver a AUTO.
-      if (phase.anchor != null && phase.period) sessionOffset = cal + autoError();
+      // Solo si tocas el mismo tempo que mide AUTO: si no, la diferencia no significa nada.
+      const sameTempo = shown != null && Math.abs(b - shown) <= 1.5;
+      if (sameTempo && phase.anchor != null && phase.period) sessionOffset = cal + autoError();
+      else sessionOffset = null;
     }
   }
   clearTimeout(tapTimer); tapTimer = setTimeout(render, tap.resetAfter * 1000 + 50);  // borra el "n/3"
@@ -271,7 +274,7 @@ function render() {
   ui.precise.setAttribute('aria-pressed', String(windowSeconds === 10));
   if (!listening) { ui.state.textContent = shown == null && !manual ? 'Toca Escuchar' : 'Detenido'; ui.conf.style.width = '0'; }
   else if (manual) {
-    const e = autoError();
+    const e = sessionOffset == null ? null : autoError();
     ui.state.textContent = e == null ? 'Modo manual · AUTO para volver'
       : Math.abs(e) < 0.02 ? 'AUTO coincide con tus toques · AUTO para volver'
       : `AUTO iba ${Math.round(Math.abs(e) * 1000)} ms ${e > 0 ? 'adelantado' : 'atrasado'} (${Math.round(Math.abs(e) / phase.period * 100)}% de beat) · AUTO lo corrige`;
