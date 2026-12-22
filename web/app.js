@@ -34,6 +34,19 @@ let tapUntil = 0, tapTimer = null;   // mientras se toca TAP, el número grande 
 // ---- Audio ----
 async function start() {
   ui.err.textContent = '';
+  // Si el micrófono sigue abierto desde la última vez (Parar solo pausa), se retoma sin volver a pedir permiso.
+  if (stream && ctx && node && stream.getAudioTracks()[0]?.readyState === 'live') {
+    try {
+      detector.reset(); clockOffset = null; clockSamples = []; clearPhase();
+      shown = null; ui.bpm.classList.remove('stable'); ui.raw.textContent = '';
+      await ctx.resume();
+      listening = true;
+      ui.state.textContent = 'Escuchando… (necesita unos 5 s de ritmo claro)';
+      await keepAwake();
+      render();
+      return;
+    } catch { release(); }
+  }
   if (!navigator.mediaDevices?.getUserMedia) {
     ui.err.textContent = 'Este navegador no da acceso al micrófono. Abre la página en Safari con https.';
     return;
@@ -68,7 +81,7 @@ async function start() {
     });
     track.addEventListener('unmute', () => { ui.err.textContent = ''; });
     track.addEventListener('ended', () => {
-      stop();
+      release();
       ui.err.textContent = 'iOS cortó el micrófono (¿cambiaste de app o bloqueaste la pantalla?). Toca Escuchar de nuevo.';
     });
     if (ctx.state !== 'running') await ctx.resume();
@@ -77,14 +90,26 @@ async function start() {
     await keepAwake();
     render();
   } catch (e) {
-    stop();
+    release();
     ui.err.textContent = e && e.name === 'NotAllowedError'
       ? 'Sin permiso de micrófono. En el iPhone: Ajustes › Safari › Micrófono › Permitir (o toca "aA" en la barra de Safari › Ajustes del sitio web).'
       : 'No se pudo abrir el micrófono: ' + (e && e.message || e);
   }
 }
 
-function stop() {
+/** Parar: deja de analizar pero mantiene el micrófono abierto, para no pedir permiso otra vez. */
+function pause() {
+  listening = false;
+  ctx && ctx.suspend().catch(() => {});
+  clockOffset = null; clockSamples = [];
+  clearPhase();
+  wakeLock && wakeLock.release().catch(() => {}); wakeLock = null;
+  ui.level.style.width = '0';
+  render();
+}
+
+/** Cierra el micrófono del todo (errores, o la app pasa a segundo plano estando parada). */
+function release() {
   listening = false;
   node && (node.port.onmessage = null);
   stream && stream.getTracks().forEach(t => t.stop());
@@ -248,7 +273,7 @@ function frame() {
 requestAnimationFrame(frame);
 
 // ---- Controles ----
-ui.listen.addEventListener('click', () => (listening ? stop() : start()));
+ui.listen.addEventListener('click', () => (listening ? pause() : start()));
 $('flip').addEventListener('click', () => { prefs.flip = !prefs.flip; savePrefs(); applyFlip(); drawHistory(); });
 
 // Sin zoom: Safari ignora user-scalable=no, así que bloqueamos el pellizco y el doble toque.
@@ -287,6 +312,8 @@ ui.fast.addEventListener('click', () => { windowSeconds = 6; prefs.window = 6; s
 ui.precise.addEventListener('click', () => { windowSeconds = 10; prefs.window = 10; savePrefs(); applyConfig(); });
 
 document.addEventListener('visibilitychange', async () => {
+  // Parada y en segundo plano: soltamos el micrófono (iOS lo cortaría igual).
+  if (document.visibilityState === 'hidden' && !listening && stream) { release(); return; }
   if (document.visibilityState !== 'visible' || !listening) return;
   if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch {} }
   if (!wakeLock || wakeLock.released) await keepAwake();
