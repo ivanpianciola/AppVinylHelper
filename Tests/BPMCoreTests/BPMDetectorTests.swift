@@ -103,6 +103,42 @@ final class BPMDetectorTests: XCTestCase {
     }
 }
 
+final class MetronomePhaseTests: XCTestCase {
+    /// Clics agudos sin graves + zumbido grave de sala: la fase no puede depender solo de los graves.
+    func testMetronomePhase() throws {
+        let sr = 44_100.0, period = 0.5
+        let n = Int(12.2 * sr)
+        var s = [Float](repeating: 0, count: n)
+        var rng = SplitMix(seed: 5)
+        var b = 0
+        while Double(b) * period * sr < Double(n) {
+            let s0 = Int(Double(b) * period * sr)
+            for j in 0..<Int(0.02 * sr) where s0 + j < n {
+                let t = Double(j) / sr
+                s[s0 + j] += Float(sin(2 * .pi * 2500 * t) * exp(-t * 300) * 0.5)
+            }
+            b += 1
+        }
+        var lp: Float = 0
+        for i in 0..<n { lp += (rng.noise() - lp) * 0.014; s[i] += lp * 0.5 + rng.noise() * 0.01 }
+
+        let d = BPMDetector(sampleRate: sr, configuration: .init(updateInterval: 0.01))
+        var last: BPMDetector.Reading?
+        var i = 0
+        while i < n {
+            let end = min(i + 4096, n)
+            if let r = s[i..<end].withUnsafeBufferPointer({ d.process($0) }) { last = r }
+            i = end
+        }
+        let r = try XCTUnwrap(last)
+        XCTAssertEqual(try XCTUnwrap(r.bpm), 120, accuracy: 0.1)
+        let expected = (Double(n) / sr).truncatingRemainder(dividingBy: period)
+        var err = abs(try XCTUnwrap(r.secondsSinceLastBeat) - expected)
+        err = min(err, period - err)
+        XCTAssertLessThan(err, 0.03)
+    }
+}
+
 final class TapTempoTests: XCTestCase {
     func testTapTempo() throws {
         var tap = TapTempo()

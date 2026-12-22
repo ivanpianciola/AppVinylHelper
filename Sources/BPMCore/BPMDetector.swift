@@ -91,7 +91,8 @@ public final class BPMDetector {
         var reading: Reading?
         onset.process(samples) { frame in
             combined.append(frame.combined)
-            low.append(frame.low)
+            // Fase: graves (bombo) + algo de banda completa, para que también funcione con clics sin graves.
+            low.append(frame.low + 0.25 * frame.combined)
             framesSinceUpdate += 1
             // Recortamos en bloque para no hacer removeFirst en cada cuadro.
             if combined.count > capacity * 2 {

@@ -26,7 +26,7 @@ const config = () => {
 // ---- Estado ----
 let ctx = null, stream = null, node = null, detector = null, wakeLock = null;
 let listening = false, held = false;
-let shown = null, lastBeat = null, period = null;
+let shown = null;
 const history = [];
 const tap = new TapTempo();
 let tapUntil = 0, tapTimer = null;   // mientras se toca TAP, el número grande muestra el tap
@@ -50,6 +50,15 @@ async function start() {
     node = new AudioWorkletNode(ctx, 'capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
     const mute = ctx.createGain(); mute.gain.value = 0;   // el worklet sólo corre si está conectado a la salida
     src.connect(node).connect(mute).connect(ctx.destination);
+    // Solo para tests: ?testaudio=archivo.wav reproduce un archivo por el detector en vez del micrófono.
+    const testAudio = new URLSearchParams(location.search).get('testaudio');
+    if (testAudio) {
+      src.disconnect();
+      const buf = await ctx.decodeAudioData(await (await fetch(testAudio)).arrayBuffer());
+      const player = ctx.createBufferSource(); player.buffer = buf; player.loop = true;
+      player.connect(node);
+      window.__testStart = ctx.currentTime + 0.1; player.start(window.__testStart);
+    }
     detector = new BPMDetector(ctx.sampleRate, config());
     node.port.onmessage = e => onAudio(e.data.samples, e.data.endTime);
     const track = stream.getAudioTracks()[0];
@@ -82,7 +91,7 @@ function stop() {
   ctx && ctx.close().catch(() => {});
   ctx = stream = node = detector = null;
   clockOffset = null; clockSamples = [];
-  lastBeat = null;
+  clearPhase();
   wakeLock && wakeLock.release().catch(() => {}); wakeLock = null;
   ui.level.style.width = '0';
   render();
@@ -107,8 +116,9 @@ function onAudio(samples, endTime) {
   shown = r.bpm;
   ui.bpm.classList.toggle('stable', r.isStable);
   ui.state.textContent = r.bpm == null ? 'Escuchando… (necesita unos 5 s de ritmo claro)' : r.isStable ? 'Estable' : 'Ajustando';
-  if (r.bpm != null && r.secondsSinceLastBeat != null) { lastBeat = endTime - r.secondsSinceLastBeat; period = r.beatPeriod; }
-  else lastBeat = null;
+  // 0,025 s: el detector registra el ataque un poco después del golpe real (medido en tests).
+  if (r.bpm != null && r.secondsSinceLastBeat != null) updatePhase(endTime - r.secondsSinceLastBeat - 0.025, r.beatPeriod, r.bpm, endTime);
+  else if (r.bpm == null) clearPhase();
   if (r.bpm != null) {
     const now = performance.now() / 1000;
     history.push([now, r.bpm]);
@@ -121,6 +131,47 @@ async function keepAwake() {
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { wakeLock = null; }
 }
 
+// ---- Fase del beat (para el destello) ----
+// anchor: el momento de un beat (reloj de captura); period: duración del beat en s.
+// La detección propone una fase cada 0,5 s: la seguimos de forma suave y solo saltamos a otra
+// fase si se confirma 4 veces seguidas (así no salta entre bombo y contratiempo).
+// Si tocas TAP sobre el bombo mientras escucha, la fase queda fijada a tus toques: eso corrige
+// tanto un bajo en contratiempo que engaña al detector como la demora del micrófono.
+const phase = { anchor: null, period: null, flips: 0, locked: false, bpm: null };
+let syncTaps = [], syncBase = null;
+const wrap = (x, p) => ((x % p) + p * 1.5) % p - p / 2;
+
+function clearPhase() {
+  Object.assign(phase, { anchor: null, period: null, flips: 0, locked: false, bpm: null });
+  syncTaps = []; syncBase = null;
+}
+
+function updatePhase(candidate, period, bpm, now) {
+  if (phase.bpm != null && Math.abs(bpm - phase.bpm) > 1.5) clearPhase();   // otro tema
+  phase.bpm = bpm;
+  // Antes de cambiar el período, llevamos el ancla al último beat para no correr la fase.
+  if (phase.anchor != null && phase.period) phase.anchor += Math.floor((now - phase.anchor) / phase.period) * phase.period;
+  phase.period = period;
+  if (phase.anchor == null) { phase.anchor = candidate; phase.flips = 0; return; }
+  if (phase.locked) return;
+  const d = wrap(candidate - phase.anchor, period);
+  if (Math.abs(d) < 0.2 * period) { phase.anchor += 0.3 * d; phase.flips = 0; }
+  else if (++phase.flips >= 4) { phase.anchor = candidate; phase.flips = 0; }
+}
+
+const syncingPhase = () => listening && shown != null && phase.anchor != null && phase.period > 0;
+
+/** Un toque de TAP (reloj de captura). Con 2 toques o más, la fase pasa a ser el promedio de los toques. */
+function syncTap(t, newSequence) {
+  if (t == null || !phase.period) return;
+  if (newSequence) { syncTaps = []; syncBase = phase.anchor; }
+  syncTaps.push(t);
+  if (syncTaps.length < 2 || syncBase == null) return;
+  const mean = syncTaps.reduce((s, x) => s + wrap(x - syncBase, phase.period), 0) / syncTaps.length;
+  phase.anchor = syncBase + mean;
+  phase.locked = true;
+}
+
 // ---- Interfaz ----
 function render() {
   ui.listen.textContent = listening ? 'Parar' : 'Escuchar';
@@ -129,13 +180,17 @@ function render() {
   const tapping = performance.now() < tapUntil;
   ui.bpm.classList.toggle('held', held && !tapping);
   ui.bpm.classList.toggle('tap', tapping);
-  if (tapping) {
+  if (tapping && syncingPhase()) {
+    ui.bpm.textContent = shown.toFixed(1);
+    const n = syncTaps.length;
+    $('unit').textContent = n < 2 ? 'TAP sobre el bombo para sincronizar…' : `Fase sincronizada · ${n} toques`;
+  } else if (tapping) {
     const b = tap.bpm, n = tap.taps.length;
     ui.bpm.textContent = b == null ? '–––.–' : b.toFixed(1);
     $('unit').textContent = b == null ? `TAP · sigue tocando (${n}/3)` : `TAP · ${n} toques`;
   } else {
     ui.bpm.textContent = shown == null ? '–––.–' : shown.toFixed(1);
-    $('unit').textContent = held ? 'CONGELADO' : 'BPM';
+    $('unit').textContent = held ? 'CONGELADO' : phase.locked ? 'BPM · fase por TAP' : 'BPM';
   }
   ui.fast.setAttribute('aria-pressed', String(windowSeconds === 6));
   ui.precise.setAttribute('aria-pressed', String(windowSeconds === 10));
@@ -182,9 +237,9 @@ function captureNow() { return clockOffset == null ? null : performance.now() / 
 function frame() {
   let a = 0;
   const now = captureNow();
-  if (listening && !held && lastBeat != null && period > 0 && now != null) {
-    const phase = (((now - lastBeat) % period) + period) % period / period;
-    a = Math.exp(-phase * 7);
+  if (listening && !held && phase.anchor != null && phase.period > 0 && now != null) {
+    const p = (((now - phase.anchor) % phase.period) + phase.period) % phase.period / phase.period;
+    a = Math.exp(-p * 7);
   }
   ui.pulse.style.opacity = (a * 0.55).toFixed(3);
   ui.ring.classList.toggle('beat', a > 0.5);
@@ -209,7 +264,7 @@ document.addEventListener('touchend', e => {
 ui.hold.addEventListener('click', () => { held = !held; render(); });
 ui.reset.addEventListener('click', () => {
   detector && detector.reset();
-  shown = null; lastBeat = null; history.length = 0;
+  shown = null; clearPhase(); history.length = 0;
   ui.raw.textContent = ''; ui.bpm.classList.remove('stable');
   render();
 });
@@ -217,13 +272,14 @@ ui.tap.addEventListener('pointerdown', e => {
   e.preventDefault();
   const b = tap.tap(performance.now() / 1000);
   ui.tapBpm.textContent = b == null ? '…' : b.toFixed(1);
+  if (syncingPhase()) syncTap(captureNow(), tap.taps.length === 1);
   tapUntil = performance.now() + 3000;
   clearTimeout(tapTimer); tapTimer = setTimeout(render, 3050);
   render();
 });
 const applyConfig = () => {
   detector && detector.setConfig(config());
-  shown = null; history.length = 0; ui.bpm.classList.remove('stable');
+  shown = null; clearPhase(); history.length = 0; ui.bpm.classList.remove('stable');
   render();
 };
 ui.range.addEventListener('change', () => { prefs.min = Number(ui.range.value); savePrefs(); applyConfig(); });
@@ -243,4 +299,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 render();
-window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; } }; // para tests
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, phase, syncTap, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests

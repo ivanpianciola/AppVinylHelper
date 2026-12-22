@@ -183,7 +183,8 @@ export class BPMDetector {
     const updateFrames = Math.max(1, Math.floor(this.config.updateInterval * this.frameRate));
     let reading = null;
     this.onset.process(samples, (c, l) => {
-      this.combined.push(c); this.low.push(l);
+      // Fase: graves (bombo) + algo de banda completa, para que también funcione con clics sin graves.
+      this.combined.push(c); this.low.push(l + 0.25 * c);
       this.framesSinceUpdate++;
       if (this.combined.length > this.capacity * 2) {
         this.combined.splice(0, this.combined.length - this.capacity);

@@ -68,3 +68,21 @@ test('tap tempo', () => {
   near(bpm, 120, 1);
   t.tap(20); assert.equal(t.taps.length, 1); assert.equal(t.bpm, null);
 });
+
+test('fase con metrónomo (clics agudos, sin graves)', () => {
+  const sr = 44100, P = 0.5, n = Math.floor(12.2 * sr), s = new Float32Array(n);
+  const rng = splitmix(5);
+  for (let b = 0; b * P * sr < n; b++) {
+    const s0 = Math.floor(b * P * sr);
+    for (let j = 0; j < 0.02 * sr && s0 + j < n; j++)  // clic de 2,5 kHz con caída rápida
+      s[s0 + j] += Math.sin(2 * Math.PI * 2500 * j / sr) * Math.exp(-j / sr * 300) * 0.5;
+  }
+  // Ruido de sala: zumbido grave (ruido filtrado a ~100 Hz) más ruido blanco suave.
+  let lp = 0;
+  for (let i = 0; i < n; i++) { lp += (rng.noise() - lp) * 0.014; s[i] += lp * 0.5 + rng.noise() * 0.01; }
+  const r = run(s, sr, { updateInterval: 0.01 }).at(-1);
+  near(r.bpm, 120, 0.1);
+  const expected = (n / sr) % P;
+  let err = Math.abs(r.secondsSinceLastBeat - expected); err = Math.min(err, P - err);
+  assert.ok(err < 0.03, `since=${r.secondsSinceLastBeat} expected=${expected}`);
+});
