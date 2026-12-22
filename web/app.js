@@ -17,6 +17,10 @@ const applyFlip = () => {
 };
 applyFlip();
 let windowSeconds = prefs.window === 6 ? 6 : 10;
+// Ajuste de fase aprendido de tus toques (segundos que se suman a la fase automática).
+// Corrige la demora del micrófono del teléfono, que no se puede medir desde la web.
+let cal = Number.isFinite(prefs.cal) ? prefs.cal : 0;
+let calHist = Array.isArray(prefs.calHist) ? prefs.calHist.filter(Number.isFinite) : [];
 
 const config = () => {
   const min = Number(ui.range.value);
@@ -183,7 +187,7 @@ function updatePhase(candidate, period, bpm, now) {
 // Con 3 toques o más pasa a modo manual: el número grande muestra el tempo tocado y el destello
 // sigue tus toques (corrige un bajo en contratiempo o la demora del micrófono). Con 1 o 2 toques
 // no cambia nada, para que un toque accidental no saque de AUTO. AUTO vuelve a la detección.
-let mode = 'auto', manualBpm = null, tapTimes = [], tapTimer = null;
+let mode = 'auto', manualBpm = null, tapTimes = [], tapTimer = null, sessionOffset = null;
 const tapPhase = { anchor: null, period: null };
 
 /** Período del destello en modo TAP: si AUTO mide casi lo mismo, usamos su tempo (mucho más
@@ -210,12 +214,31 @@ function onTap() {
     if (tapTimes.length >= 2) {
       const P = tapPhase.period, last = tapTimes.at(-1), recent = tapTimes.slice(-8);
       tapPhase.anchor = last + recent.reduce((s, x) => s + wrap(x - last, P), 0) / recent.length;
+      // ¿Cuánto difiere la fase automática de tus toques? Se aplica al volver a AUTO.
+      if (phase.anchor != null && phase.period) sessionOffset = cal + autoError();
     }
   }
   clearTimeout(tapTimer); tapTimer = setTimeout(render, tap.resetAfter * 1000 + 50);  // borra el "n/3"
   render();
 }
-function exitTap() {
+/** Diferencia (s) entre tus toques y el destello automático ya ajustado. >0: el automático va adelantado. */
+function autoError() {
+  if (tapPhase.anchor == null || phase.anchor == null || !phase.period) return null;
+  return wrap(tapPhase.anchor - (phase.anchor + cal), phase.period);
+}
+/** Guarda lo medido en esta sesión de TAP: el ajuste es la mediana de las últimas 3. */
+function commitCalibration() {
+  if (sessionOffset == null) return;
+  const P = phase.period || 0.48, ref = sessionOffset;
+  calHist = [...calHist, sessionOffset].slice(-3).map(v => ref + wrap(v - ref, P));
+  const sorted = calHist.slice().sort((a, b) => a - b);
+  cal = sorted[Math.floor(sorted.length / 2)];
+  prefs.cal = cal; prefs.calHist = calHist; savePrefs();
+  sessionOffset = null;
+}
+function exitTap(commit = false) {
+  if (commit) commitCalibration();
+  sessionOffset = null;
   mode = 'auto'; manualBpm = null; tapTimes = [];
   tapPhase.anchor = null; tapPhase.period = null;
   tap.reset();
@@ -241,12 +264,18 @@ function render() {
       : shown != null ? `TAP · auto ${shown.toFixed(1)}` : 'TAP';
   } else {
     ui.bpm.textContent = shown == null ? '–––.–' : shown.toFixed(1);
-    ui.unit.textContent = pending ? `TAP ${pending}/3 · sigue tocando para modo manual` : 'BPM';
+    ui.unit.textContent = pending ? `TAP ${pending}/3 · sigue tocando para modo manual`
+      : Math.abs(cal) >= 0.005 ? `BPM · ajuste ${cal > 0 ? '+' : '−'}${Math.round(Math.abs(cal) * 1000)} ms` : 'BPM';
   }
   ui.fast.setAttribute('aria-pressed', String(windowSeconds === 6));
   ui.precise.setAttribute('aria-pressed', String(windowSeconds === 10));
   if (!listening) { ui.state.textContent = shown == null && !manual ? 'Toca Escuchar' : 'Detenido'; ui.conf.style.width = '0'; }
-  else ui.state.textContent = manual ? 'Modo manual · AUTO para volver' : autoState;
+  else if (manual) {
+    const e = autoError();
+    ui.state.textContent = e == null ? 'Modo manual · AUTO para volver'
+      : Math.abs(e) < 0.02 ? 'AUTO coincide con tus toques · AUTO para volver'
+      : `AUTO iba ${Math.round(Math.abs(e) * 1000)} ms ${e > 0 ? 'adelantado' : 'atrasado'} (${Math.round(Math.abs(e) / phase.period * 100)}% de beat) · AUTO lo corrige`;
+  } else ui.state.textContent = autoState;
   drawHistory();
 }
 
@@ -289,7 +318,7 @@ function captureNow() { return clockOffset == null ? null : performance.now() / 
 function frame() {
   let a = 0;
   const now = captureNow();
-  const ph = mode === 'tap' ? tapPhase : phase;
+  const ph = mode === 'tap' ? tapPhase : { anchor: phase.anchor == null ? null : phase.anchor + cal, period: phase.period };
   if (listening && ph.anchor != null && ph.period > 0 && now != null) {
     const p = (((now - ph.anchor) % ph.period) + ph.period) % ph.period / ph.period;
     a = Math.exp(-p * 7);
@@ -323,7 +352,7 @@ ui.reset.addEventListener('click', () => {
   render();
 });
 ui.tap.addEventListener('pointerdown', e => { e.preventDefault(); onTap(); });
-ui.auto.addEventListener('click', () => { exitTap(); render(); });
+ui.auto.addEventListener('click', () => { exitTap(true); render(); });
 const applyConfig = () => {
   detector && detector.setConfig(config());
   shown = null; clearPhase(); history.length = 0; ui.bpm.classList.remove('stable');
@@ -348,4 +377,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 render();
-window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
