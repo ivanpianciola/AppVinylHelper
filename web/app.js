@@ -1,0 +1,211 @@
+import { BPMDetector, TapTempo } from './bpm-core.js';
+
+const $ = id => document.getElementById(id);
+const ui = {
+  bpm: $('bpm'), conf: $('conf'), state: $('state'), raw: $('raw'), level: $('level'), err: $('err'),
+  listen: $('listen'), hold: $('hold'), reset: $('reset'), tap: $('tap'), tapBpm: $('tapBpm'),
+  range: $('range'), fast: $('fast'), precise: $('precise'), pulse: $('pulse'), ring: $('ring'), history: $('history'),
+};
+
+// ---- Preferencias (se recuerdan entre usos) ----
+const prefs = (() => { try { return JSON.parse(localStorage.getItem('vinylbpm') || '{}'); } catch { return {}; } })();
+const savePrefs = () => { try { localStorage.setItem('vinylbpm', JSON.stringify(prefs)); } catch {} };
+if (prefs.min) ui.range.value = String(prefs.min);
+let windowSeconds = prefs.window === 6 ? 6 : 10;
+
+const config = () => {
+  const min = Number(ui.range.value);
+  return { minBPM: min, maxBPM: min * 2, windowSeconds };
+};
+
+// ---- Estado ----
+let ctx = null, stream = null, node = null, detector = null, wakeLock = null;
+let listening = false, held = false;
+let shown = null, lastBeat = null, period = null;
+const history = [];
+const tap = new TapTempo();
+
+// ---- Audio ----
+async function start() {
+  ui.err.textContent = '';
+  if (!navigator.mediaDevices?.getUserMedia) {
+    ui.err.textContent = 'Este navegador no da acceso al micrófono. Abre la página en Safari con https.';
+    return;
+  }
+  try {
+    // Sin cancelación de eco, supresión de ruido ni control de ganancia: esos filtros de "voz"
+    // aplastan el bombo y los ataques que el detector necesita.
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+    });
+    ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    await ctx.audioWorklet.addModule('worklet.js');
+    const src = ctx.createMediaStreamSource(stream);
+    node = new AudioWorkletNode(ctx, 'capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+    const mute = ctx.createGain(); mute.gain.value = 0;   // el worklet sólo corre si está conectado a la salida
+    src.connect(node).connect(mute).connect(ctx.destination);
+    detector = new BPMDetector(ctx.sampleRate, config());
+    node.port.onmessage = e => onAudio(e.data.samples, e.data.endTime);
+    stream.getAudioTracks()[0].addEventListener('ended', () => {
+      stop();
+      ui.err.textContent = 'iOS cortó el micrófono (¿cambiaste de app o bloqueaste la pantalla?). Toca Escuchar de nuevo.';
+    });
+    if (ctx.state !== 'running') await ctx.resume();
+    listening = true;
+    ui.state.textContent = 'Escuchando… (necesita unos 5 s de ritmo claro)';
+    await keepAwake();
+    render();
+  } catch (e) {
+    stop();
+    ui.err.textContent = e && e.name === 'NotAllowedError'
+      ? 'Sin permiso de micrófono. En el iPhone: Ajustes › Safari › Micrófono › Permitir (o toca "aA" en la barra de Safari › Ajustes del sitio web).'
+      : 'No se pudo abrir el micrófono: ' + (e && e.message || e);
+  }
+}
+
+function stop() {
+  listening = false;
+  node && (node.port.onmessage = null);
+  stream && stream.getTracks().forEach(t => t.stop());
+  ctx && ctx.close().catch(() => {});
+  ctx = stream = node = detector = null;
+  clockOffset = null; clockSamples = [];
+  lastBeat = null;
+  wakeLock && wakeLock.release().catch(() => {}); wakeLock = null;
+  ui.level.style.width = '0';
+  render();
+}
+
+function onAudio(samples, endTime) {
+  if (!detector) return;
+  syncClock(endTime);
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  const db = 10 * Math.log10(sum / samples.length + 1e-12);
+  const lv = Math.min(1, Math.max(0, (db + 60) / 60));
+  ui.level.style.width = (lv * 100).toFixed(1) + '%';
+  ui.level.style.background = lv > 0.95 ? '#ff7a7a' : 'var(--ok)';
+
+  const r = detector.process(samples);
+  if (!r) return;
+  ui.conf.style.width = (r.confidence * 100).toFixed(0) + '%';
+  ui.conf.style.background = r.confidence > 0.6 ? 'var(--ok)' : r.confidence > 0.35 ? 'var(--warn)' : '#ff7a7a';
+  ui.raw.textContent = 'crudo ' + r.rawBPM.toFixed(2);
+  if (held) return;
+  shown = r.bpm;
+  ui.bpm.classList.toggle('stable', r.isStable);
+  ui.state.textContent = r.bpm == null ? 'Escuchando… (necesita unos 5 s de ritmo claro)' : r.isStable ? 'Estable' : 'Ajustando';
+  if (r.bpm != null && r.secondsSinceLastBeat != null) { lastBeat = endTime - r.secondsSinceLastBeat; period = r.beatPeriod; }
+  else lastBeat = null;
+  if (r.bpm != null) {
+    const now = performance.now() / 1000;
+    history.push([now, r.bpm]);
+    while (history.length && now - history[0][0] > 90) history.shift();
+  }
+  render();
+}
+
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { wakeLock = null; }
+}
+
+// ---- Interfaz ----
+function render() {
+  ui.listen.textContent = listening ? 'Parar' : 'Escuchar';
+  ui.listen.classList.toggle('on', listening);
+  ui.hold.setAttribute('aria-pressed', String(held));
+  ui.bpm.classList.toggle('held', held);
+  ui.bpm.textContent = shown == null ? '–––.–' : shown.toFixed(1);
+  $('unit').textContent = held ? 'CONGELADO' : 'BPM';
+  ui.fast.setAttribute('aria-pressed', String(windowSeconds === 6));
+  ui.precise.setAttribute('aria-pressed', String(windowSeconds === 10));
+  if (!listening) { ui.state.textContent = shown == null ? 'Toca Escuchar' : 'Detenido'; ui.conf.style.width = '0'; }
+  drawHistory();
+}
+
+function drawHistory() {
+  const c = ui.history, dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  if (history.length < 2) return;
+  const vals = history.map(p => p[1]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+  const t1 = history.at(-1)[0], t0 = t1 - 90;
+  g.strokeStyle = '#2a2a30'; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, h - 0.5); g.lineTo(w, h - 0.5); g.stroke();
+  g.strokeStyle = '#f4f1ea'; g.lineWidth = 2; g.lineJoin = 'round';
+  g.beginPath();
+  history.forEach(([t, b], i) => {
+    const x = (t - t0) / 90 * w, y = 8 + (1 - (b - lo) / (hi - lo)) * (h - 22);
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  });
+  g.stroke();
+  g.fillStyle = '#8a877f'; g.font = '12px -apple-system,system-ui,sans-serif';
+  g.fillText(hi.toFixed(1), 4, 12); g.fillText(lo.toFixed(1), 4, h - 4);
+}
+
+// Destello en cada beat predicho: si no cae con el bombo, no confíes en la lectura.
+// Reloj de captura → reloj de la página: endTime - performance.now() al llegar cada bloque.
+// El mensaje llega con algo de demora, así que nos quedamos con el máximo reciente.
+let clockOffset = null, clockSamples = [];
+function syncClock(endTime) {
+  const now = performance.now() / 1000;
+  clockSamples.push([now, endTime - now]);
+  while (clockSamples.length && now - clockSamples[0][0] > 5) clockSamples.shift();
+  clockOffset = Math.max(...clockSamples.map(c => c[1]));
+}
+function captureNow() { return clockOffset == null ? null : performance.now() / 1000 + clockOffset; }
+function frame() {
+  let a = 0;
+  const now = captureNow();
+  if (listening && !held && lastBeat != null && period > 0 && now != null) {
+    const phase = (((now - lastBeat) % period) + period) % period / period;
+    a = Math.exp(-phase * 7);
+  }
+  ui.pulse.style.opacity = (a * 0.55).toFixed(3);
+  ui.ring.classList.toggle('beat', a > 0.5);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---- Controles ----
+ui.listen.addEventListener('click', () => (listening ? stop() : start()));
+ui.hold.addEventListener('click', () => { held = !held; render(); });
+ui.reset.addEventListener('click', () => {
+  detector && detector.reset();
+  shown = null; lastBeat = null; history.length = 0;
+  ui.raw.textContent = ''; ui.bpm.classList.remove('stable');
+  render();
+});
+ui.tap.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const b = tap.tap(performance.now() / 1000);
+  ui.tapBpm.textContent = b == null ? '…' : b.toFixed(1);
+});
+const applyConfig = () => {
+  detector && detector.setConfig(config());
+  shown = null; history.length = 0; ui.bpm.classList.remove('stable');
+  render();
+};
+ui.range.addEventListener('change', () => { prefs.min = Number(ui.range.value); savePrefs(); applyConfig(); });
+ui.fast.addEventListener('click', () => { windowSeconds = 6; prefs.window = 6; savePrefs(); applyConfig(); });
+ui.precise.addEventListener('click', () => { windowSeconds = 10; prefs.window = 10; savePrefs(); applyConfig(); });
+
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !listening) return;
+  if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch {} }
+  if (!wakeLock || wakeLock.released) await keepAwake();
+});
+window.addEventListener('resize', drawHistory);
+
+// Funciona sin conexión una vez cargada (útil en clubes sin señal).
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+render();
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; } }; // para tests

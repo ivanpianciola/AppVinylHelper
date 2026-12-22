@@ -1,10 +1,43 @@
 # VinylBPM
 
-App personal de iOS que escucha la música por el micrófono (o una interfaz de audio USB) y muestra el BPM en tiempo real.
+Medidor de BPM en tiempo real por micrófono, pensado para usar desde el iPhone.
+
+Hay dos versiones con el mismo algoritmo:
+
+- **Web app** (`web/`): se abre en Safari y se agrega a la pantalla de inicio. No requiere Mac ni cuenta de desarrollador. **Es la versión principal.**
+- **App nativa** (`App/` + `Sources/`): SwiftUI. Requiere Mac con Xcode para instalarla.
+
+## Web app en el iPhone
+
+1. Publica la carpeta `web/` en cualquier hosting con **https**, que Safari exige para usar el micrófono. Opciones gratuitas:
+   - **GitHub Pages**: requiere repo público (o GitHub Pro). Settings › Pages › Source: *GitHub Actions*, y cada push a `main` publica solo (`.github/workflows/pages.yml`).
+   - **Netlify** o **Cloudflare Pages**: funcionan con el repo privado. Conecta el repo, con directorio de publicación `web` y sin comando de build (`netlify.toml` ya lo configura).
+2. Abre la URL en **Safari**, toca *Compartir › Agregar a pantalla de inicio* y abre VinylBPM desde el ícono.
+3. Toca **Escuchar** y acepta el permiso de micrófono.
+
+Una vez abierta, funciona sin conexión (útil en clubes sin señal). Después de cambiar archivos, sube `VERSION` en `web/sw.js`.
+
+Tests del motor JavaScript (el mismo algoritmo y las mismas tolerancias que la versión Swift):
+
+```bash
+cd web && node --test test/*.test.mjs
+```
+
+Para probarla en la computadora: `cd web && python3 -m http.server 8000` y abre http://localhost:8000 (localhost cuenta como contexto seguro).
+
+### Limitaciones propias de la web app
+
+- iOS corta el micrófono si bloqueas la pantalla o cambias de app. La app mantiene la pantalla encendida mientras escucha (iOS 16.4+); si se corta, avisa y basta con tocar Escuchar de nuevo.
+- Instalada en la pantalla de inicio, iOS puede volver a pedir el permiso de micrófono en cada apertura.
+- Safari no garantiza que se apliquen todas las opciones "sin procesamiento de voz" del micrófono. Si la lectura es peor que la esperada, prueba primero con el volumen más bajo y el teléfono más cerca del parlante.
 
 ## Estructura
 
 ```
+web/                     Web app (HTML + JS, sin dependencias ni build)
+  bpm-core.js            Port 1:1 del motor Swift
+  app.js / worklet.js    Captura de micrófono (AudioWorklet) e interfaz
+  test/                  Tests en Node con audio sintético
 Package.swift            Paquete Swift con el motor (sin dependencias, compila en macOS/iOS/Linux)
 Sources/BPMCore/         Detección de BPM
   OnsetDetector.swift    Audio → envolvente de ataques (graves / banda completa / agudos, ~200 cuadros/s)
@@ -17,7 +50,7 @@ Tests/BPMCoreTests/      Tests con audio sintético (house con bombo, hats, bajo
 App/                     App SwiftUI (iOS 17+)
 ```
 
-## Correr la app en tu iPhone
+## App nativa (opcional, requiere Mac)
 
 Requisitos: Mac con Xcode 15 o posterior. Con un Apple ID gratuito alcanza para instalarla en tu propio iPhone; la firma vence cada 7 días y hay que reinstalarla.
 

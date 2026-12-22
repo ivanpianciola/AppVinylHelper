@@ -1,0 +1,4 @@
+# Netlify / alternativa que funciona con el repo privado: publica web/ tal cual, sin build.
+[build]
+  publish = "web"
+  command = "node --test web/test/*.test.mjs"
