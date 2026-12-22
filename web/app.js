@@ -24,6 +24,7 @@ let listening = false, held = false;
 let shown = null, lastBeat = null, period = null;
 const history = [];
 const tap = new TapTempo();
+let tapUntil = 0, tapTimer = null;   // mientras se toca TAP, el número grande muestra el tap
 
 // ---- Audio ----
 async function start() {
@@ -120,9 +121,17 @@ function render() {
   ui.listen.textContent = listening ? 'Parar' : 'Escuchar';
   ui.listen.classList.toggle('on', listening);
   ui.hold.setAttribute('aria-pressed', String(held));
-  ui.bpm.classList.toggle('held', held);
-  ui.bpm.textContent = shown == null ? '–––.–' : shown.toFixed(1);
-  $('unit').textContent = held ? 'CONGELADO' : 'BPM';
+  const tapping = performance.now() < tapUntil;
+  ui.bpm.classList.toggle('held', held && !tapping);
+  ui.bpm.classList.toggle('tap', tapping);
+  if (tapping) {
+    const b = tap.bpm, n = tap.taps.length;
+    ui.bpm.textContent = b == null ? '–––.–' : b.toFixed(1);
+    $('unit').textContent = b == null ? `TAP · sigue tocando (${n}/3)` : `TAP · ${n} toques`;
+  } else {
+    ui.bpm.textContent = shown == null ? '–––.–' : shown.toFixed(1);
+    $('unit').textContent = held ? 'CONGELADO' : 'BPM';
+  }
   ui.fast.setAttribute('aria-pressed', String(windowSeconds === 6));
   ui.precise.setAttribute('aria-pressed', String(windowSeconds === 10));
   if (!listening) { ui.state.textContent = shown == null ? 'Toca Escuchar' : 'Detenido'; ui.conf.style.width = '0'; }
@@ -191,6 +200,9 @@ ui.tap.addEventListener('pointerdown', e => {
   e.preventDefault();
   const b = tap.tap(performance.now() / 1000);
   ui.tapBpm.textContent = b == null ? '…' : b.toFixed(1);
+  tapUntil = performance.now() + 3000;
+  clearTimeout(tapTimer); tapTimer = setTimeout(render, 3050);
+  render();
 });
 const applyConfig = () => {
   detector && detector.setConfig(config());

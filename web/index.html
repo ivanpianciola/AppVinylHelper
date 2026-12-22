@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <style>
 :root{--bg:#0e0e10;--panel:#1a1a1e;--line:#2a2a30;--ink:#f4f1ea;--dim:#8a877f;--accent:#ff5a36;--ok:#7bd88f;--warn:#f2c14e}
-*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui,sans-serif;
   -webkit-user-select:none;user-select:none;overscroll-behavior:none;overflow:hidden}
@@ -34,7 +34,7 @@ select{font-size:16px;height:40px;padding:0 30px 0 10px;appearance:none;-webkit-
 #ring{position:absolute;width:min(78vw,400px);aspect-ratio:1;border-radius:50%;border:2px solid var(--line)}
 #readout{position:relative;text-align:center}
 #bpm{font-size:min(27vw,150px);font-weight:700;line-height:1;letter-spacing:-.04em;font-variant-numeric:tabular-nums;color:var(--dim);transition:color .3s}
-#bpm.stable{color:var(--ink)}#bpm.held{color:var(--warn)}
+#bpm.stable{color:var(--ink)}#bpm.held{color:var(--warn)}#bpm.tap{color:var(--accent)}
 #unit{font-size:14px;font-weight:600;color:var(--dim);margin-top:6px}
 #status{display:grid;gap:6px}
 .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
