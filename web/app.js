@@ -262,7 +262,7 @@ function drawHistory() {
   let lo = Math.min(...vals), hi = Math.max(...vals);
   if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
   const t1 = history.at(-1)[0], t0 = t1 - 90;
-  g.strokeStyle = '#2a2a30'; g.lineWidth = 1;
+  g.strokeStyle = '#4a4a54'; g.lineWidth = 1;
   g.beginPath(); g.moveTo(0, h - 0.5); g.lineTo(w, h - 0.5); g.stroke();
   g.strokeStyle = '#f4f1ea'; g.lineWidth = 2; g.lineJoin = 'round';
   g.beginPath();
@@ -271,7 +271,7 @@ function drawHistory() {
     i ? g.lineTo(x, y) : g.moveTo(x, y);
   });
   g.stroke();
-  g.fillStyle = '#8a877f'; g.font = '12px -apple-system,system-ui,sans-serif';
+  g.fillStyle = '#b4b1a9'; g.font = '12px -apple-system,system-ui,sans-serif';
   g.fillText(hi.toFixed(1), 4, 12); g.fillText(lo.toFixed(1), 4, h - 4);
 }
 
