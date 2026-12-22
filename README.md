@@ -77,9 +77,10 @@ swift test -c release -Xswiftc -enable-testing
 
 - **Rango**: siempre abarca una octava (máximo = 2 × mínimo). Así se evita la confusión entre mitad y doble: un tema a 174 se lee como 87 en el rango 80–160 y como 174 en 90–180. Elige el rango según el género.
 - **Rápido / Preciso**: analiza 6 o 10 segundos. "Rápido" se adapta antes a un tema nuevo o a un movimiento del pitch; "Preciso" es más estable.
-- **Luz verde**: destella en cada beat que predice la app. Si no cae con el bombo, no confíes en la lectura.
-- **Candado**: congela el valor mostrado. **↺**: borra el historial al cambiar de disco.
-- **TAP**: tap tempo manual, como referencia.
+- **Destello**: aparece en cada beat que predice la app. Si no cae con el bombo, no confíes en la lectura.
+- **AUTO | TAP**: Escuchar siempre arranca en AUTO (detección automática). Con 3 toques o más de TAP pasa a modo manual: el número grande (en naranja) es tu tap, el destello sigue tus toques y debajo se sigue viendo la lectura automática, para notar si mueves el pitch. Uno o dos toques no cambian el modo. AUTO vuelve a la detección.
+- **↺**: borra el historial al cambiar de disco y vuelve a AUTO.
+- **⇅**: da vuelta la pantalla 180°.
 
 ## Limitaciones conocidas
 

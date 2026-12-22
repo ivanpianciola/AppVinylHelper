@@ -3,7 +3,7 @@ import { BPMDetector, TapTempo } from './bpm-core.js';
 const $ = id => document.getElementById(id);
 const ui = {
   bpm: $('bpm'), conf: $('conf'), state: $('state'), raw: $('raw'), level: $('level'), err: $('err'),
-  listen: $('listen'), hold: $('hold'), reset: $('reset'), tap: $('tap'), tapBpm: $('tapBpm'),
+  listen: $('listen'), reset: $('reset'), auto: $('auto'), tap: $('tap'), unit: $('unit'),
   range: $('range'), fast: $('fast'), precise: $('precise'), pulse: $('pulse'), ring: $('ring'), history: $('history'),
 };
 
@@ -25,15 +25,15 @@ const config = () => {
 
 // ---- Estado ----
 let ctx = null, stream = null, node = null, detector = null, wakeLock = null;
-let listening = false, held = false;
-let shown = null;
+let listening = false;
+let shown = null, autoState = 'Escuchando… (necesita unos 5 s de ritmo claro)';
 const history = [];
 const tap = new TapTempo();
-let tapUntil = 0, tapTimer = null;   // mientras se toca TAP, el número grande muestra el tap
 
 // ---- Audio ----
 async function start() {
   ui.err.textContent = '';
+  exitTap();   // Escuchar siempre arranca en AUTO
   // Si el micrófono sigue abierto desde la última vez (Parar solo pausa), se retoma sin volver a pedir permiso.
   if (stream && ctx && node && stream.getAudioTracks()[0]?.readyState === 'live') {
     try {
@@ -41,7 +41,7 @@ async function start() {
       shown = null; ui.bpm.classList.remove('stable'); ui.raw.textContent = '';
       await ctx.resume();
       listening = true;
-      ui.state.textContent = 'Escuchando… (necesita unos 5 s de ritmo claro)';
+      autoState = 'Escuchando… (necesita unos 5 s de ritmo claro)';
       await keepAwake();
       render();
       return;
@@ -86,7 +86,7 @@ async function start() {
     });
     if (ctx.state !== 'running') await ctx.resume();
     listening = true;
-    ui.state.textContent = 'Escuchando… (necesita unos 5 s de ritmo claro)';
+    autoState = 'Escuchando… (necesita unos 5 s de ritmo claro)';
     await keepAwake();
     render();
   } catch (e) {
@@ -137,10 +137,10 @@ function onAudio(samples, endTime) {
   ui.conf.style.width = (r.confidence * 100).toFixed(0) + '%';
   ui.conf.style.background = r.confidence > 0.6 ? 'var(--ok)' : r.confidence > 0.35 ? 'var(--warn)' : '#ff7a7a';
   ui.raw.textContent = 'instantáneo ' + r.rawBPM.toFixed(2);
-  if (held) return;
   shown = r.bpm;
+  if (mode === 'tap') refreshTapPeriod();
   ui.bpm.classList.toggle('stable', r.isStable);
-  ui.state.textContent = r.bpm == null ? 'Escuchando… (necesita unos 5 s de ritmo claro)' : r.isStable ? 'Estable' : 'Ajustando';
+  autoState = r.bpm == null ? 'Escuchando… (necesita unos 5 s de ritmo claro)' : r.isStable ? 'Estable' : 'Ajustando';
   // 0,025 s: el detector registra el ataque un poco después del golpe real (medido en tests).
   if (r.bpm != null && r.secondsSinceLastBeat != null) updatePhase(endTime - r.secondsSinceLastBeat - 0.025, r.beatPeriod, r.bpm, endTime);
   else if (r.bpm == null) clearPhase();
@@ -160,15 +160,11 @@ async function keepAwake() {
 // anchor: el momento de un beat (reloj de captura); period: duración del beat en s.
 // La detección propone una fase cada 0,5 s: la seguimos de forma suave y solo saltamos a otra
 // fase si se confirma 4 veces seguidas (así no salta entre bombo y contratiempo).
-// Si tocas TAP sobre el bombo mientras escucha, la fase queda fijada a tus toques: eso corrige
-// tanto un bajo en contratiempo que engaña al detector como la demora del micrófono.
-const phase = { anchor: null, period: null, flips: 0, locked: false, bpm: null };
-let syncTaps = [], syncBase = null;
+const phase = { anchor: null, period: null, flips: 0, bpm: null };
 const wrap = (x, p) => ((x % p) + p * 1.5) % p - p / 2;
 
 function clearPhase() {
-  Object.assign(phase, { anchor: null, period: null, flips: 0, locked: false, bpm: null });
-  syncTaps = []; syncBase = null;
+  Object.assign(phase, { anchor: null, period: null, flips: 0, bpm: null });
 }
 
 function updatePhase(candidate, period, bpm, now) {
@@ -178,48 +174,79 @@ function updatePhase(candidate, period, bpm, now) {
   if (phase.anchor != null && phase.period) phase.anchor += Math.floor((now - phase.anchor) / phase.period) * phase.period;
   phase.period = period;
   if (phase.anchor == null) { phase.anchor = candidate; phase.flips = 0; return; }
-  if (phase.locked) return;
   const d = wrap(candidate - phase.anchor, period);
   if (Math.abs(d) < 0.2 * period) { phase.anchor += 0.3 * d; phase.flips = 0; }
   else if (++phase.flips >= 4) { phase.anchor = candidate; phase.flips = 0; }
 }
 
-const syncingPhase = () => listening && shown != null && phase.anchor != null && phase.period > 0;
+// ---- Modo TAP (manual) ----
+// Con 3 toques o más pasa a modo manual: el número grande muestra el tempo tocado y el destello
+// sigue tus toques (corrige un bajo en contratiempo o la demora del micrófono). Con 1 o 2 toques
+// no cambia nada, para que un toque accidental no saque de AUTO. AUTO vuelve a la detección.
+let mode = 'auto', manualBpm = null, tapTimes = [], tapTimer = null;
+const tapPhase = { anchor: null, period: null };
 
-/** Un toque de TAP (reloj de captura). Con 2 toques o más, la fase pasa a ser el promedio de los toques. */
-function syncTap(t, newSequence) {
-  if (t == null || !phase.period) return;
-  if (newSequence) { syncTaps = []; syncBase = phase.anchor; }
-  syncTaps.push(t);
-  if (syncTaps.length < 2 || syncBase == null) return;
-  const mean = syncTaps.reduce((s, x) => s + wrap(x - syncBase, phase.period), 0) / syncTaps.length;
-  phase.anchor = syncBase + mean;
-  phase.locked = true;
+/** Período del destello en modo TAP: si AUTO mide casi lo mismo, usamos su tempo (mucho más
+ *  preciso que un humano) para que el destello no se desfase con los minutos. */
+function tapPeriod() {
+  if (manualBpm == null) return null;
+  return 60 / (shown != null && Math.abs(shown - manualBpm) <= 1.5 ? shown : manualBpm);
+}
+function refreshTapPeriod() {
+  const P = tapPeriod(), now = captureNow();
+  if (P == null) return;
+  if (tapPhase.anchor != null && tapPhase.period && now != null)
+    tapPhase.anchor += Math.floor((now - tapPhase.anchor) / tapPhase.period) * tapPhase.period;
+  tapPhase.period = P;
+}
+function onTap() {
+  const b = tap.tap(performance.now() / 1000), n = tap.taps.length;
+  if (n === 1) tapTimes = [];
+  const c = captureNow();
+  if (c != null) tapTimes.push(c);
+  if (n >= 3 && b != null) {
+    mode = 'tap'; manualBpm = b;
+    refreshTapPeriod();
+    if (tapTimes.length >= 2) {
+      const P = tapPhase.period, last = tapTimes.at(-1), recent = tapTimes.slice(-8);
+      tapPhase.anchor = last + recent.reduce((s, x) => s + wrap(x - last, P), 0) / recent.length;
+    }
+  }
+  clearTimeout(tapTimer); tapTimer = setTimeout(render, tap.resetAfter * 1000 + 50);  // borra el "n/3"
+  render();
+}
+function exitTap() {
+  mode = 'auto'; manualBpm = null; tapTimes = [];
+  tapPhase.anchor = null; tapPhase.period = null;
+  tap.reset();
+}
+/** Toques de una secuencia que todavía no llega a 3 (para mostrar "1/3", "2/3"). */
+function pendingTaps() {
+  const n = tap.taps.length;
+  return n > 0 && n < 3 && performance.now() / 1000 - tap.taps.at(-1) < tap.resetAfter ? n : 0;
 }
 
 // ---- Interfaz ----
 function render() {
   ui.listen.textContent = listening ? 'Parar' : 'Escuchar';
   ui.listen.classList.toggle('on', listening);
-  ui.hold.setAttribute('aria-pressed', String(held));
-  const tapping = performance.now() < tapUntil;
-  ui.bpm.classList.toggle('held', held && !tapping);
-  ui.bpm.classList.toggle('tap', tapping);
-  if (tapping && syncingPhase()) {
-    ui.bpm.textContent = shown.toFixed(1);
-    const n = syncTaps.length;
-    $('unit').textContent = n < 2 ? 'TAP sobre el bombo para sincronizar…' : `Fase sincronizada · ${n} toques`;
-  } else if (tapping) {
-    const b = tap.bpm, n = tap.taps.length;
-    ui.bpm.textContent = b == null ? '–––.–' : b.toFixed(1);
-    $('unit').textContent = b == null ? `TAP · sigue tocando (${n}/3)` : `TAP · ${n} toques`;
+  const manual = mode === 'tap', pending = pendingTaps();
+  ui.auto.setAttribute('aria-pressed', String(!manual));
+  ui.tap.setAttribute('aria-pressed', String(manual));
+  ui.bpm.classList.toggle('tap', manual);
+  if (manual) {
+    ui.bpm.textContent = manualBpm.toFixed(1);
+    // AUTO sigue midiendo: si mueves el pitch, lo ves acá aunque el número grande sea tu tap.
+    ui.unit.textContent = pending ? `TAP · ${pending}/3 para actualizar`
+      : shown != null ? `TAP · auto ${shown.toFixed(1)}` : 'TAP';
   } else {
     ui.bpm.textContent = shown == null ? '–––.–' : shown.toFixed(1);
-    $('unit').textContent = held ? 'CONGELADO' : phase.locked ? 'BPM · fase por TAP' : 'BPM';
+    ui.unit.textContent = pending ? `TAP ${pending}/3 · sigue tocando para modo manual` : 'BPM';
   }
   ui.fast.setAttribute('aria-pressed', String(windowSeconds === 6));
   ui.precise.setAttribute('aria-pressed', String(windowSeconds === 10));
-  if (!listening) { ui.state.textContent = shown == null ? 'Toca Escuchar' : 'Detenido'; ui.conf.style.width = '0'; }
+  if (!listening) { ui.state.textContent = shown == null && !manual ? 'Toca Escuchar' : 'Detenido'; ui.conf.style.width = '0'; }
+  else ui.state.textContent = manual ? 'Modo manual · AUTO para volver' : autoState;
   drawHistory();
 }
 
@@ -262,8 +289,9 @@ function captureNow() { return clockOffset == null ? null : performance.now() / 
 function frame() {
   let a = 0;
   const now = captureNow();
-  if (listening && !held && phase.anchor != null && phase.period > 0 && now != null) {
-    const p = (((now - phase.anchor) % phase.period) + phase.period) % phase.period / phase.period;
+  const ph = mode === 'tap' ? tapPhase : phase;
+  if (listening && ph.anchor != null && ph.period > 0 && now != null) {
+    const p = (((now - ph.anchor) % ph.period) + ph.period) % ph.period / ph.period;
     a = Math.exp(-p * 7);
   }
   ui.pulse.style.opacity = (a * 0.55).toFixed(3);
@@ -283,25 +311,19 @@ document.addEventListener('dblclick', e => e.preventDefault(), { passive: false 
 let lastTouchEnd = 0;
 document.addEventListener('touchend', e => {
   const now = Date.now();
-  if (now - lastTouchEnd < 350 && !e.target.closest('select')) e.preventDefault();
+  // Botones y selector ya no hacen zoom por touch-action; bloquear ahí perdería toques rápidos legítimos.
+  if (now - lastTouchEnd < 350 && !e.target.closest('button,select')) e.preventDefault();
   lastTouchEnd = now;
 }, { passive: false });
-ui.hold.addEventListener('click', () => { held = !held; render(); });
 ui.reset.addEventListener('click', () => {
   detector && detector.reset();
+  exitTap();
   shown = null; clearPhase(); history.length = 0;
   ui.raw.textContent = ''; ui.bpm.classList.remove('stable');
   render();
 });
-ui.tap.addEventListener('pointerdown', e => {
-  e.preventDefault();
-  const b = tap.tap(performance.now() / 1000);
-  ui.tapBpm.textContent = b == null ? '…' : b.toFixed(1);
-  if (syncingPhase()) syncTap(captureNow(), tap.taps.length === 1);
-  tapUntil = performance.now() + 3000;
-  clearTimeout(tapTimer); tapTimer = setTimeout(render, 3050);
-  render();
-});
+ui.tap.addEventListener('pointerdown', e => { e.preventDefault(); onTap(); });
+ui.auto.addEventListener('click', () => { exitTap(); render(); });
 const applyConfig = () => {
   detector && detector.setConfig(config());
   shown = null; clearPhase(); history.length = 0; ui.bpm.classList.remove('stable');
@@ -326,4 +348,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 render();
-window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, phase, syncTap, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
