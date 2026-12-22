@@ -1,5 +1,5 @@
 // Cache para uso sin conexión. Sube VERSION al publicar cambios.
-const VERSION = 'vinylbpm-v4';
+const VERSION = 'vinylbpm-v5';
 const FILES = ['./', 'index.html', 'app.js', 'bpm-core.js', 'worklet.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(

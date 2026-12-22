@@ -11,6 +11,11 @@ const ui = {
 const prefs = (() => { try { return JSON.parse(localStorage.getItem('vinylbpm') || '{}'); } catch { return {}; } })();
 const savePrefs = () => { try { localStorage.setItem('vinylbpm', JSON.stringify(prefs)); } catch {} };
 if (prefs.min) ui.range.value = String(prefs.min);
+const applyFlip = () => {
+  document.documentElement.classList.toggle('flipped', !!prefs.flip);
+  $('flip').setAttribute('aria-pressed', String(!!prefs.flip));
+};
+applyFlip();
 let windowSeconds = prefs.window === 6 ? 6 : 10;
 
 const config = () => {
@@ -97,7 +102,7 @@ function onAudio(samples, endTime) {
   if (!r) return;
   ui.conf.style.width = (r.confidence * 100).toFixed(0) + '%';
   ui.conf.style.background = r.confidence > 0.6 ? 'var(--ok)' : r.confidence > 0.35 ? 'var(--warn)' : '#ff7a7a';
-  ui.raw.textContent = 'crudo ' + r.rawBPM.toFixed(2);
+  ui.raw.textContent = 'instantáneo ' + r.rawBPM.toFixed(2);
   if (held) return;
   shown = r.bpm;
   ui.bpm.classList.toggle('stable', r.isStable);
@@ -189,6 +194,18 @@ requestAnimationFrame(frame);
 
 // ---- Controles ----
 ui.listen.addEventListener('click', () => (listening ? stop() : start()));
+$('flip').addEventListener('click', () => { prefs.flip = !prefs.flip; savePrefs(); applyFlip(); drawHistory(); });
+
+// Sin zoom: Safari ignora user-scalable=no, así que bloqueamos el pellizco y el doble toque.
+// (TAP usa pointerdown, así que los toques rápidos ahí siguen contando.)
+document.addEventListener('gesturestart', e => e.preventDefault());
+document.addEventListener('dblclick', e => e.preventDefault(), { passive: false });
+let lastTouchEnd = 0;
+document.addEventListener('touchend', e => {
+  const now = Date.now();
+  if (now - lastTouchEnd < 350 && !e.target.closest('select')) e.preventDefault();
+  lastTouchEnd = now;
+}, { passive: false });
 ui.hold.addEventListener('click', () => { held = !held; render(); });
 ui.reset.addEventListener('click', () => {
   detector && detector.reset();

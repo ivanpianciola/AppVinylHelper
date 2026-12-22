@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no">
 <title>VinylBPM</title>
 <meta name="description" content="Medidor de BPM en tiempo real por micrófono.">
 <meta name="theme-color" content="#0e0e10">
@@ -15,11 +15,12 @@
 <style>
 :root{--bg:#0e0e10;--panel:#1a1a1e;--line:#2a2a30;--ink:#f4f1ea;--dim:#8a877f;--accent:#ff5a36;--ok:#7bd88f;--warn:#f2c14e}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-html,body{height:100%}
+html,body{height:100%;touch-action:manipulation;-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui,sans-serif;
   -webkit-user-select:none;user-select:none;overscroll-behavior:none;overflow:hidden}
 main{height:100%;display:flex;flex-direction:column;gap:14px;max-width:560px;margin:0 auto;
-  padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 16px)}
+  padding:calc(env(safe-area-inset-top) + 12px) calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 16px) calc(env(safe-area-inset-left) + 16px)}
+html.flipped main{transform:rotate(180deg)}
 header{display:flex;align-items:center;gap:10px}
 h1{font-size:17px;font-weight:700;margin:0;margin-inline-end:auto;letter-spacing:-.01em}
 select,.seg button,.btn{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px}
@@ -28,6 +29,9 @@ select{font-size:16px;height:40px;padding:0 30px 0 10px;appearance:none;-webkit-
 .seg{display:flex;border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .seg button{border:0;border-radius:0;height:38px;padding:0 12px;font-size:15px;background:transparent;color:var(--dim)}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:600}
+#flip{width:40px;height:40px;display:grid;place-items:center;padding:0;color:var(--dim)}
+#flip svg{width:20px;height:20px}
+html.flipped #flip{color:var(--ink);border-color:var(--ink)}
 #stage{flex:1;position:relative;display:grid;place-items:center;min-height:240px}
 #pulse{position:absolute;width:min(78vw,400px);aspect-ratio:1;border-radius:50%;
   background:radial-gradient(circle,var(--accent) 0%,transparent 68%);opacity:0;will-change:opacity}
@@ -53,6 +57,21 @@ select{font-size:16px;height:40px;padding:0 30px 0 10px;appearance:none;-webkit-
 .btn:active{transform:scale(.97)}
 button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media (max-width:400px){h1{display:none}header{justify-content:space-between}.seg button{padding:0 10px}}
+/* Horizontal: número a la izquierda, botones en una columna a la derecha. */
+@media (orientation:landscape) and (max-height:600px){
+  main{max-width:none;display:grid;grid-template-columns:minmax(0,1fr) 230px;grid-template-rows:auto minmax(0,1fr) auto auto auto;
+    column-gap:24px;row-gap:10px;padding-top:calc(env(safe-area-inset-top) + 10px);padding-bottom:calc(env(safe-area-inset-bottom) + 10px)}
+  header,#stage,#status,#levelBar,#err{grid-column:1}
+  #stage{min-height:0}
+  #pulse,#ring{width:min(62vh,45vw)}
+  #bpm{font-size:min(24vh,22vw,150px)}
+  #history{display:none}
+  .controls{grid-column:2;grid-row:1/-1;grid-template-columns:1fr 1fr;grid-auto-rows:minmax(56px,1fr);align-content:stretch}
+  #listen,#tap{grid-column:1/-1}
+  h1{display:none}header{justify-content:space-between}.seg button{padding:0 10px}
+  .btn{height:auto}
+}
+@media (orientation:landscape) and (max-height:600px) and (max-width:700px){main{grid-template-columns:minmax(0,1fr) 190px;column-gap:16px}select{padding-right:26px;background-position:right 8px center}}
 @media (prefers-reduced-motion:reduce){#pulse{display:none}#ring.beat{border-color:var(--accent)}}
 </style>
 </head>
@@ -70,6 +89,9 @@ button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outlin
       <button id="fast" aria-pressed="false">Rápido</button>
       <button id="precise" aria-pressed="true">Preciso</button>
     </div>
+    <button class="btn" id="flip" aria-label="Girar pantalla 180 grados" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20V4"/><path d="M4 8l4-4 4 4"/><path d="M16 4v16"/><path d="M12 16l4 4 4-4"/></svg>
+    </button>
   </header>
 
   <section id="stage">
@@ -87,7 +109,7 @@ button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outlin
   </section>
 
   <canvas id="history" aria-label="Historial de BPM"></canvas>
-  <div class="bar" aria-label="Nivel de entrada"><i id="level"></i></div>
+  <div class="bar" id="levelBar" aria-label="Nivel de entrada"><i id="level"></i></div>
   <p id="err" role="alert"></p>
 
   <div class="controls">
