@@ -12,7 +12,7 @@ Hay dos versiones con el mismo algoritmo:
 1. Publica la carpeta `web/` en cualquier hosting con **https**, que Safari exige para usar el micrófono. Opciones gratuitas:
    - **GitHub Pages**: requiere repo público (o GitHub Pro). Settings › Pages › Source: *GitHub Actions*, y cada push a `main` publica solo (`.github/workflows/pages.yml`).
    - **Netlify** o **Cloudflare Pages**: funcionan con el repo privado. Conecta el repo, con directorio de publicación `web` y sin comando de build (`netlify.toml` ya lo configura).
-2. Abre la URL en **Safari**, toca *Compartir › Agregar a pantalla de inicio* y abre VinylBPM desde el ícono.
+2. Abre la URL (publicada en https://ivanpianciola.github.io/AppVinylHelper/; la ruta distingue mayúsculas) en **Safari**, toca *Compartir › Agregar a pantalla de inicio* y abre VinylBPM desde el ícono.
 3. Toca **Escuchar** y acepta el permiso de micrófono.
 
 Una vez abierta, funciona sin conexión (útil en clubes sin señal). Después de cambiar archivos, sube `VERSION` en `web/sw.js`.
