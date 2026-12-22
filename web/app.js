@@ -46,7 +46,13 @@ async function start() {
     src.connect(node).connect(mute).connect(ctx.destination);
     detector = new BPMDetector(ctx.sampleRate, config());
     node.port.onmessage = e => onAudio(e.data.samples, e.data.endTime);
-    stream.getAudioTracks()[0].addEventListener('ended', () => {
+    const track = stream.getAudioTracks()[0];
+    // WebKit a veces no termina el micrófono al ir a segundo plano: lo silencia (llegan ceros).
+    track.addEventListener('mute', () => {
+      if (listening) ui.err.textContent = 'El sistema pausó el micrófono (pantalla bloqueada u otra app). Vuelve a la app; si no se recupera, toca Parar y Escuchar.';
+    });
+    track.addEventListener('unmute', () => { ui.err.textContent = ''; });
+    track.addEventListener('ended', () => {
       stop();
       ui.err.textContent = 'iOS cortó el micrófono (¿cambiaste de app o bloqueaste la pantalla?). Toca Escuchar de nuevo.';
     });
