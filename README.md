@@ -80,6 +80,13 @@ swift test -c release -Xswiftc -enable-testing
 - **Destello**: aparece en cada beat que predice la app. Si no cae con el bombo, no confíes en la lectura.
 - **AUTO | TAP**: Escuchar siempre arranca en AUTO (detección automática). Con 3 toques o más de TAP pasa a modo manual: el número grande (en naranja) es tu tap, el destello sigue tus toques y debajo se sigue viendo la lectura automática, para notar si mueves el pitch. Uno o dos toques no cambian el modo. AUTO vuelve a la detección. Al volver, AUTO aprende la diferencia entre su destello y tus toques (la demora del micrófono) y la corrige desde entonces; el ajuste se ve como "BPM · ajuste +N ms" y se guarda entre usos (mediana de las últimas 3 calibraciones).
 - **↺**: borra el historial al cambiar de disco y vuelve a AUTO.
+- **Fijar A / escala A–B**: con el disco que suena medido, toca **Fijar A**. Pon CUE en el disco que entra (B): la escala muestra las rayas de A arriba (fijas) y las de B abajo, alineadas en la primera; si B va más rápido se juntan, si va más lento se separan (la diferencia se dibuja ×10). Cuando coinciden, todo se pone verde. El texto dice cuánto subir o bajar el pitch; el ojo lo oculta. **A ✕** suelta A.
+
+### Escuchar los auriculares por cable
+Para medir el disco que tienes en CUE, la salida de auriculares del mixer puede entrar al iPhone por cable (con un divisor para seguir escuchando). Ojo con dos cosas:
+- El adaptador USB-C a 3,5 mm del iPhone toma audio solo por el contacto de micrófono de un conector **TRRS** (4 contactos). Un cable estéreo común **TRS** (3 contactos, 2 anillos) no sirve: el iPhone sigue usando su micrófono interno. Hace falta un adaptador TRS a TRRS (tipo Rode SC4) o una interfaz tipo iRig.
+- La salida de auriculares es mucho más fuerte que un micrófono: baja el volumen de auriculares hasta que el medidor de nivel no llegue al rojo.
+- La app muestra qué entrada está usando ("Entrada: …"): así se ve si escucha por el cable.
 - **⇅**: da vuelta la pantalla 180°.
 
 ## Limitaciones conocidas

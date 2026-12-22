@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const ui = {
   bpm: $('bpm'), conf: $('conf'), state: $('state'), raw: $('raw'), level: $('level'), err: $('err'),
   listen: $('listen'), reset: $('reset'), auto: $('auto'), tap: $('tap'), unit: $('unit'),
+  fixA: $('fixA'), dual: $('dual'), lanes: $('lanes'), lanesInfo: $('lanesInfo'), input: $('input'), eye: $('eye'),
   range: $('range'), fast: $('fast'), precise: $('precise'), pulse: $('pulse'), ring: $('ring'), history: $('history'),
 };
 
@@ -79,6 +80,8 @@ async function start() {
     detector = new BPMDetector(ctx.sampleRate, config());
     node.port.onmessage = e => onAudio(e.data.samples, e.data.endTime);
     const track = stream.getAudioTracks()[0];
+    // Qué entrada usa el iPhone: así se ve si escucha por el cable o por el micrófono interno.
+    ui.input.textContent = 'Entrada: ' + (track.label || 'desconocida');
     // WebKit a veces no termina el micrófono al ir a segundo plano: lo silencia (llegan ceros).
     track.addEventListener('mute', () => {
       if (listening) ui.err.textContent = 'El sistema pausó el micrófono (pantalla bloqueada u otra app). Vuelve a la app; si no se recupera, toca Parar y Escuchar.';
@@ -86,7 +89,7 @@ async function start() {
     track.addEventListener('unmute', () => { ui.err.textContent = ''; });
     track.addEventListener('ended', () => {
       release();
-      ui.err.textContent = 'iOS cortó el micrófono (¿cambiaste de app o bloqueaste la pantalla?). Toca Escuchar de nuevo.';
+      ui.err.textContent = 'El sistema cortó el micrófono (¿cambiaste de app o bloqueaste la pantalla?). Toca Escuchar de nuevo.';
     });
     if (ctx.state !== 'running') await ctx.resume();
     listening = true;
@@ -119,6 +122,7 @@ function release() {
   stream && stream.getTracks().forEach(t => t.stop());
   ctx && ctx.close().catch(() => {});
   ctx = stream = node = detector = null;
+  ui.input.textContent = '';
   clockOffset = null; clockSamples = [];
   clearPhase();
   wakeLock && wakeLock.release().catch(() => {}); wakeLock = null;
@@ -140,7 +144,7 @@ function onAudio(samples, endTime) {
   if (!r) return;
   ui.conf.style.width = (r.confidence * 100).toFixed(0) + '%';
   ui.conf.style.background = r.confidence > 0.6 ? 'var(--ok)' : r.confidence > 0.35 ? 'var(--warn)' : '#ff7a7a';
-  ui.raw.textContent = 'instantáneo ' + r.rawBPM.toFixed(2);
+  ui.raw.textContent = 'Instantáneo ' + r.rawBPM.toFixed(2);
   shown = r.bpm;
   if (mode === 'tap') refreshTapPeriod();
   ui.bpm.classList.toggle('stable', r.isStable);
@@ -252,6 +256,84 @@ function pendingTaps() {
   return n > 0 && n < 3 && performance.now() / 1000 - tap.taps.at(-1) < tap.resetAfter ? n : 0;
 }
 
+// ---- Dos discos: A fijo, B en vivo ----
+// "Fijar A" guarda el tempo del disco que se está midiendo. Después se pone CUE en el disco B
+// y se mide en vivo. La escala de abajo compara los dos: rayas fijas de A arriba y las de B abajo,
+// alineadas en la primera; si B es más rápido se juntan, si es más lento se separan.
+let deckA = null;          // { bpm }
+const GAIN = 10;           // la diferencia se dibuja ×10 para que 0,5 % de pitch se vea
+const LINES = 8;
+
+/** Tempo del disco que suena en vivo (lo que muestra el número grande). */
+const liveBpm = () => (mode === 'tap' ? manualBpm : shown);
+
+function toggleDeckA() {
+  if (deckA) { deckA = null; render(); return; }
+  const bpm = liveBpm();
+  if (bpm == null) { ui.err.textContent = 'Espera a que haya una lectura para fijar A.'; return; }
+  ui.err.textContent = '';
+  deckA = { bpm };
+  // Empezamos a medir B desde cero.
+  detector && detector.reset();
+  exitTap(); shown = null; clearPhase(); history.length = 0; ui.bpm.classList.remove('stable');
+  render();
+}
+
+function renderDecks() {
+  const on = deckA != null;
+  ui.dual.hidden = !on;
+  document.querySelector('main').classList.toggle('dual', on);
+  ui.fixA.setAttribute('aria-pressed', String(on));
+  ui.fixA.textContent = on ? `A ${deckA.bpm.toFixed(1)} ✕` : 'Fijar A';
+  if (!on) return;
+  const b = liveBpm();
+  let text = '', ok = false;
+  if (b == null) text = listening ? 'Pon CUE en el disco B…' : 'Toca Escuchar para medir B';
+  else {
+    const d = b - deckA.bpm, pitch = (deckA.bpm / b - 1) * 100;
+    ok = Math.abs(d) < 0.1;
+    text = ok ? 'Mismo tempo · B = A'
+      : `B ${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}\u00a0BPM · ${pitch > 0 ? 'Sube' : 'Baja'} el pitch ${Math.abs(pitch).toFixed(1)}\u00a0%`;
+  }
+  ui.lanesInfo.textContent = text;
+  ui.lanesInfo.classList.toggle('ok', ok);
+  // El ojo oculta solo el texto de ayuda; su lugar queda reservado para que nada se mueva.
+  const help = prefs.help !== false;
+  ui.lanesInfo.classList.toggle('off', !help);
+  ui.eye.setAttribute('aria-pressed', String(help));
+  drawLanes(b, ok);
+}
+
+function drawLanes(bBpm, ok) {
+  const c = ui.lanes, dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (!w || !h) return;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const pad = 34, x0 = pad, span = w - pad - 12, step = span / (LINES - 1), mid = h / 2;
+  const colA = '#7cc4ff', colB = ok ? '#7bd88f' : '#ff5a36';
+  g.font = '700 13px -apple-system,system-ui,sans-serif'; g.textBaseline = 'middle';
+  g.fillStyle = colA; g.fillText('A', 10, mid / 2);
+  g.fillStyle = bBpm == null ? '#b4b1a9' : colB; g.fillText('B', 10, mid + mid / 2);
+  g.strokeStyle = '#4a4a54'; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(x0 - 6, mid + 0.5); g.lineTo(w - 6, mid + 0.5); g.stroke();
+  g.lineCap = 'round';
+  // A: rayas fijas.
+  g.strokeStyle = colA; g.lineWidth = 3;
+  for (let k = 0; k < LINES; k++) { const x = x0 + k * step; g.beginPath(); g.moveTo(x, 8); g.lineTo(x, mid - 4); g.stroke(); }
+  if (bBpm == null) return;
+  // B: mismo origen; separación según la relación de tempos (amplificada).
+  const ratio = 1 + GAIN * (deckA.bpm / bBpm - 1);   // >1: B más lento → rayas más separadas
+  g.strokeStyle = colB;
+  for (let k = 0; k < LINES * 2; k++) {
+    const x = x0 + k * step * ratio;
+    if (x > w - 4) break;
+    g.beginPath(); g.moveTo(x, mid + 4); g.lineTo(x, h - 8); g.stroke();
+  }
+}
+
 // ---- Interfaz ----
 function render() {
   ui.listen.textContent = listening ? 'Parar' : 'Escuchar';
@@ -264,12 +346,13 @@ function render() {
     ui.bpm.textContent = manualBpm.toFixed(1);
     // AUTO sigue midiendo: si mueves el pitch, lo ves acá aunque el número grande sea tu tap.
     ui.unit.textContent = pending ? `TAP · ${pending}/3 para actualizar`
-      : shown != null ? `TAP · auto ${shown.toFixed(1)}` : 'TAP';
+      : shown != null ? `TAP · Auto ${shown.toFixed(1)}` : 'TAP';
   } else {
     ui.bpm.textContent = shown == null ? '–––.–' : shown.toFixed(1);
-    ui.unit.textContent = pending ? `TAP ${pending}/3 · sigue tocando para modo manual`
-      : Math.abs(cal) >= 0.005 ? `BPM · ajuste ${cal > 0 ? '+' : '−'}${Math.round(Math.abs(cal) * 1000)} ms` : 'BPM';
+    ui.unit.textContent = pending ? `TAP ${pending}/3 · Sigue tocando para modo manual`
+      : Math.abs(cal) >= 0.005 ? `BPM · Ajuste ${cal > 0 ? '+' : '−'}${Math.round(Math.abs(cal) * 1000)} ms` : 'BPM';
   }
+  renderDecks();
   ui.fast.setAttribute('aria-pressed', String(windowSeconds === 6));
   ui.precise.setAttribute('aria-pressed', String(windowSeconds === 10));
   if (!listening) { ui.state.textContent = shown == null && !manual ? 'Toca Escuchar' : 'Detenido'; ui.conf.style.width = '0'; }
@@ -356,6 +439,8 @@ ui.reset.addEventListener('click', () => {
 });
 ui.tap.addEventListener('pointerdown', e => { e.preventDefault(); onTap(); });
 ui.auto.addEventListener('click', () => { exitTap(true); render(); });
+ui.fixA.addEventListener('click', toggleDeckA);
+ui.eye.addEventListener('click', () => { prefs.help = prefs.help === false; savePrefs(); renderDecks(); });
 const applyConfig = () => {
   detector && detector.setConfig(config());
   shown = null; clearPhase(); history.length = 0; ui.bpm.classList.remove('stable');
@@ -365,6 +450,14 @@ ui.range.addEventListener('change', () => { prefs.min = Number(ui.range.value); 
 ui.fast.addEventListener('click', () => { windowSeconds = 6; prefs.window = 6; savePrefs(); applyConfig(); });
 ui.precise.addEventListener('click', () => { windowSeconds = 10; prefs.window = 10; savePrefs(); applyConfig(); });
 
+// Al enchufar o desenchufar el cable cambia la entrada: reabrimos el audio para tomar la nueva.
+navigator.mediaDevices?.addEventListener?.('devicechange', async () => {
+  if (!stream) return;
+  const was = listening;
+  release();
+  if (was) { await start(); ui.err.textContent = 'Cambió la entrada de audio.'; }
+});
+
 document.addEventListener('visibilitychange', async () => {
   // Parada y en segundo plano: soltamos el micrófono (iOS lo cortaría igual).
   if (document.visibilityState === 'hidden' && !listening && stream) { release(); return; }
@@ -372,7 +465,7 @@ document.addEventListener('visibilitychange', async () => {
   if (ctx && ctx.state !== 'running') { try { await ctx.resume(); } catch {} }
   if (!wakeLock || wakeLock.released) await keepAwake();
 });
-window.addEventListener('resize', drawHistory);
+window.addEventListener('resize', () => { drawHistory(); renderDecks(); });
 
 // Funciona sin conexión una vez cargada (útil en clubes sin señal).
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
@@ -380,4 +473,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 render();
-window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get deckA() { return deckA; }, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
