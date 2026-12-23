@@ -1,6 +1,6 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v17';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v18';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -58,7 +58,10 @@ const tap = new TapTempo();
 // Sin cancelación de eco, supresión de ruido ni control de ganancia: esos filtros de "voz"
 // aplastan el bombo y los ataques que el detector necesita.
 const AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-let devicesSig = '', lastSignal = 0, NO_SIGNAL = '';
+let devicesSig = '', lastSignal = 0, NO_SIGNAL = '', LOW_SIGNAL = '', levelDb = null;
+// Por debajo de esto no hay música utilizable (en un diagnóstico real, a −74 dB solo llegaba zumbido
+// de 50 Hz y el detector inventaba tempos): no mostramos lecturas y avisamos.
+const WEAK_DB = -60;
 async function audioInputs() {
   try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch { return []; }
 }
@@ -90,7 +93,7 @@ async function start() {
   if (stream && sigOf(await audioInputs()) !== devicesSig) release();
   if (stream && ctx && node && stream.getAudioTracks()[0]?.readyState === 'live') {
     try {
-      lastSignal = performance.now();
+      lastSignal = performance.now(); levelDb = null;
       detector.reset(); clockOffset = null; clockSamples = []; clearPhase();
       shown = null; ui.bpm.classList.remove('stable'); ui.raw.textContent = '';
       await ctx.resume();
@@ -112,7 +115,7 @@ async function start() {
     const AC = window.AudioContext || window.webkitAudioContext;
     try { ctx = new AC(rate ? { latencyHint: 'interactive', sampleRate: rate } : { latencyHint: 'interactive' }); }
     catch { ctx = new AC({ latencyHint: 'interactive' }); }
-    lastSignal = performance.now();
+    lastSignal = performance.now(); levelDb = null;
     await ctx.audioWorklet.addModule('worklet.js');
     const src = ctx.createMediaStreamSource(stream);
     node = new AudioWorkletNode(ctx, 'capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
@@ -195,11 +198,19 @@ function onAudio(samples, endTime) {
   ui.level.style.width = (lv * 100).toFixed(1) + '%';
   ui.level.style.background = lv > 0.95 ? '#ff7a7a' : 'var(--ok)';
 
+  levelDb = levelDb == null ? db : 0.97 * levelDb + 0.03 * db;   // promedio de ~1,5 s
+  const weak = levelDb < WEAK_DB;
+  if (weak) {
+    const label = stream?.getAudioTracks()[0]?.label || 'la entrada';
+    const msg = `Señal muy baja (${Math.round(levelDb)}\u00a0dB) por ${label}. Sube el nivel de la interfaz o el volumen de auriculares del mixer.`;
+    if (!ui.err.textContent || ui.err.textContent === LOW_SIGNAL) { ui.err.textContent = msg; LOW_SIGNAL = msg; }
+  } else if (LOW_SIGNAL && ui.err.textContent === LOW_SIGNAL) { ui.err.textContent = ''; LOW_SIGNAL = ''; }
   if (diag?.rec) diagAudio(samples);
   const r = detector.process(samples);
   if (!r) return;
   diagLog('lectura', { bpm: r.bpm, crudo: r.rawBPM, confianza: r.confidence, estable: r.isStable,
-    desdeBeat: r.secondsSinceLastBeat, periodo: r.beatPeriod, bVivo: bLive, a: deckA?.bpm ?? null, modo: mode, ajuste: cal, nivelDb: +db.toFixed(1) });
+    desdeBeat: r.secondsSinceLastBeat, periodo: r.beatPeriod, bVivo: bLive, a: deckA?.bpm ?? null, modo: mode, ajuste: cal, nivelDb: +db.toFixed(1), debil: weak });
+  if (weak) { autoState = 'Señal muy baja'; render(); return; }   // no inventamos un tempo a partir del ruido
   ui.conf.style.width = (r.confidence * 100).toFixed(0) + '%';
   ui.conf.style.background = r.confidence > 0.6 ? 'var(--ok)' : r.confidence > 0.35 ? 'var(--warn)' : '#ff7a7a';
   ui.raw.textContent = 'Instantáneo ' + r.rawBPM.toFixed(2);
