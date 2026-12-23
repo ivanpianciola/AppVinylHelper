@@ -260,9 +260,12 @@ function pendingTaps() {
 // "Fijar A" guarda el tempo del disco que se está midiendo. Después se pone CUE en el disco B
 // y se mide en vivo. La escala de abajo compara los dos: rayas fijas de A arriba y las de B abajo,
 // alineadas en la primera; si B es más rápido se juntan, si es más lento se separan.
-let deckA = null;          // { bpm }
-const GAIN = 10;           // la diferencia se dibuja ×10 para que 0,5 % de pitch se vea
+let deckA = null;          // { bpm, at }
+const GAIN = 10;           // la diferencia se dibuja ×10 para que 0,5 % de pitch se vea…
 const LINES = 8;
+/** Separación de las rayas de B relativa a las de A. Diferencias chicas ×10; las grandes se saturan
+ *  entre 0,5 y 1,5 para que las rayas nunca se superpongan ni salgan de la escala. */
+const laneRatio = (a, b) => 1 + 0.5 * Math.tanh(2 * GAIN * (a / b - 1));
 
 /** Tempo del disco que suena en vivo (lo que muestra el número grande). */
 const liveBpm = () => (mode === 'tap' ? manualBpm : shown);
@@ -272,7 +275,7 @@ function toggleDeckA() {
   const bpm = liveBpm();
   if (bpm == null) { ui.err.textContent = 'Espera a que haya una lectura para fijar A.'; return; }
   ui.err.textContent = '';
-  deckA = { bpm };
+  deckA = { bpm, at: performance.now() };
   // Empezamos a medir B desde cero.
   detector && detector.reset();
   exitTap(); shown = null; clearPhase(); history.length = 0; ui.bpm.classList.remove('stable');
@@ -323,11 +326,17 @@ function drawLanes(bBpm, ok) {
   // A: rayas fijas.
   g.strokeStyle = colA; g.lineWidth = 3;
   for (let k = 0; k < LINES; k++) { const x = x0 + k * step; g.beginPath(); g.moveTo(x, 8); g.lineTo(x, mid - 4); g.stroke(); }
-  if (bBpm == null) return;
+  if (bBpm == null) {
+    // Sin lectura de B todavía: lo decimos en la propia escala (el ojo no lo oculta).
+    const waiting = performance.now() - deckA.at < 12000;
+    g.fillStyle = '#b4b1a9'; g.font = '600 14px -apple-system,system-ui,sans-serif';
+    g.fillText(!listening ? 'Toca Escuchar' : waiting ? 'Midiendo B…' : 'Sin ritmo claro en B', x0, mid + mid / 2);
+    return;
+  }
   // B: mismo origen; separación según la relación de tempos (amplificada).
-  const ratio = 1 + GAIN * (deckA.bpm / bBpm - 1);   // >1: B más lento → rayas más separadas
+  const ratio = laneRatio(deckA.bpm, bBpm);   // >1: B más lento → rayas más separadas
   g.strokeStyle = colB;
-  for (let k = 0; k < LINES * 2; k++) {
+  for (let k = 0; k < LINES * 3; k++) {
     const x = x0 + k * step * ratio;
     if (x > w - 4) break;
     g.beginPath(); g.moveTo(x, mid + 4); g.lineTo(x, h - 8); g.stroke();
@@ -473,4 +482,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 render();
-window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get deckA() { return deckA; }, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get deckA() { return deckA; }, laneRatio, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
