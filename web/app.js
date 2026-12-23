@@ -1,6 +1,6 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v25';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v26';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -58,7 +58,13 @@ const tap = new TapTempo();
 // ---- Audio ----
 // Sin cancelación de eco, supresión de ruido ni control de ganancia: esos filtros de "voz"
 // aplastan el bombo y los ataques que el detector necesita.
-const AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } };
+const AUDIO_BASE = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+// Modo compatible: abrir la entrada como la v18 (sin pedir estéreo ni fijar la frecuencia), la última
+// versión con la que el iRig dio señal en un diagnóstico real. Se activa solo si una entrada externa
+// entrega silencio, y se recuerda.
+let compat = !!prefs.compat;
+const audioOpts = () => (compat ? { ...AUDIO_BASE } : { ...AUDIO_BASE, channelCount: { ideal: 2 } });
+let startedAt = 0;
 let devicesSig = '', lastSignal = 0, NO_SIGNAL = '', LOW_SIGNAL = '', levelDb = null;
 // Por debajo de esto no hay música utilizable (en un diagnóstico real, a −74 dB solo llegaba zumbido
 // de 50 Hz y el detector inventaba tempos): no mostramos lecturas y avisamos.
@@ -72,7 +78,7 @@ const pickExternal = list => list.find(d => d.label && d.deviceId !== 'default' 
 
 /** Abre el audio prefiriendo una entrada externa: iOS no siempre la da por defecto. */
 async function openStream() {
-  let s = await navigator.mediaDevices.getUserMedia({ audio: { ...AUDIO } });
+  let s = await navigator.mediaDevices.getUserMedia({ audio: audioOpts() });
   const list = await audioInputs();   // los nombres solo se ven después del permiso
   // Prioridad: la entrada que elegiste en el selector (si está conectada); si no, una externa.
   const chosen = list.find(d => d.deviceId && d.deviceId === prefs.inputId);
@@ -80,7 +86,7 @@ async function openStream() {
   const cur = s.getAudioTracks()[0];
   if (ext && cur && cur.getSettings().deviceId !== ext.deviceId && cur.label !== ext.label) {
     try {
-      const s2 = await navigator.mediaDevices.getUserMedia({ audio: { ...AUDIO, deviceId: { exact: ext.deviceId } } });
+      const s2 = await navigator.mediaDevices.getUserMedia({ audio: { ...audioOpts(), deviceId: { exact: ext.deviceId } } });
       s.getTracks().forEach(t => t.stop());
       s = s2;
     } catch { /* nos quedamos con la que dio el sistema */ }
@@ -100,7 +106,7 @@ async function start() {
   else if (stream && BUILT_IN.test(stream.getAudioTracks()[0]?.label || '')) release();
   if (stream && ctx && node && stream.getAudioTracks()[0]?.readyState === 'live') {
     try {
-      lastSignal = performance.now(); levelDb = null;
+      lastSignal = performance.now(); levelDb = null; startedAt = performance.now();
       detector.reset(); clockOffset = null; clockSamples = []; clearPhase();
       shown = null; ui.bpm.classList.remove('stable'); ui.raw.textContent = '';
       await ctx.resume();
@@ -120,9 +126,9 @@ async function start() {
     // Misma frecuencia de muestreo que la entrada: en Safari, si difieren, puede llegar silencio.
     const rate = stream.getAudioTracks()[0]?.getSettings?.().sampleRate;
     const AC = window.AudioContext || window.webkitAudioContext;
-    try { ctx = new AC(rate ? { latencyHint: 'interactive', sampleRate: rate } : { latencyHint: 'interactive' }); }
+    try { ctx = new AC(rate && !compat ? { latencyHint: 'interactive', sampleRate: rate } : { latencyHint: 'interactive' }); }
     catch { ctx = new AC({ latencyHint: 'interactive' }); }
-    lastSignal = performance.now(); levelDb = null;
+    lastSignal = performance.now(); levelDb = null; startedAt = performance.now();
     await ctx.audioWorklet.addModule('worklet.js');
     const src = ctx.createMediaStreamSource(stream);
     // Por defecto (channelCountMode 'max') el nodo recibe tantos canales como trae la entrada:
@@ -185,6 +191,7 @@ function release() {
   stream && stream.getTracks().forEach(t => t.stop());
   ctx && ctx.close().catch(() => {});
   ctx = stream = node = detector = null;
+  chDb = [null, null]; activeCh = 'mezcla';
   ui.input.textContent = `Versión ${VERSION_TAG}`;
   clockOffset = null; clockSamples = [];
   clearPhase();
@@ -213,6 +220,7 @@ function onAudio(samples, endTime, msg = {}) {
     }
     const use = channelsInUse();
     if (use !== activeCh) { activeCh = use; updateInputLabel(); }
+    else if (channelKind() !== lastKind) updateInputLabel();
     // Si un canal está mudo, usamos solo el que tiene señal: promediarlo con silencio baja 6 dB el nivel.
     if (use === 'izquierdo') samples = msg.left;
     else if (use === 'derecho') samples = msg.right;
@@ -231,10 +239,19 @@ function onAudio(samples, endTime, msg = {}) {
   ui.level.style.background = lv > 0.95 ? '#ff7a7a' : 'var(--ok)';
 
   levelDb = levelDb == null ? db : 0.97 * levelDb + 0.03 * db;   // promedio de ~1,5 s
+  const inLabel = stream?.getAudioTracks()[0]?.label || '';
+  if (levelDb > -60 && ui.err.textContent.includes('probando el modo compatible')) ui.err.textContent = '';
+  // Entrada externa en silencio digital durante 4 s: probar el modo compatible (una vez).
+  if (!compat && listening && inLabel && !BUILT_IN.test(inLabel) && levelDb < -80 && performance.now() - startedAt > 4000) {
+    compat = true; prefs.compat = true; savePrefs();
+    diagLog('modoCompatible', { entrada: inLabel, nivelDb: +levelDb.toFixed(1) });
+    switchInput().then(() => { ui.err.textContent = `Sin señal por ${inLabel}: probando el modo compatible…`; });
+    return;
+  }
   const weak = levelDb < WEAK_DB;
   if (weak) {
     const label = stream?.getAudioTracks()[0]?.label || 'la entrada';
-    const msg = `Señal muy baja (${Math.round(levelDb)}\u00a0dB) por ${label}. Sube el nivel de la interfaz o el volumen de auriculares del mixer.`;
+    const msg = `Señal muy baja (${String(Math.round(levelDb)).replace('-', '−')}\u00a0dB) por ${label}. Sube el nivel de la interfaz o el volumen de auriculares del mixer.`;
     if (!ui.err.textContent || ui.err.textContent === LOW_SIGNAL) { ui.err.textContent = msg; LOW_SIGNAL = msg; }
   } else if (LOW_SIGNAL && ui.err.textContent === LOW_SIGNAL) { ui.err.textContent = ''; LOW_SIGNAL = ''; }
   if (diag?.rec) diagAudio(samples, msg);
@@ -323,12 +340,19 @@ async function refreshInputSelect() {
   }
   return list;
 }
+/** " · Estéreo" solo con audio real en los dos lados (por encima de −70 dB); sin señal no se afirma nada. */
+function channelKind() {
+  const silent = chDb[0] != null && Math.max(...chDb) <= -70;
+  return inputChannels >= 2 && silent ? '' : inputChannels >= 2 && activeCh === 'mezcla' && chDb[0] != null ? ' · Estéreo' : inputChannels ? ' · Mono' : '';
+}
+let lastKind = null;
 function updateInputLabel() {
+  lastKind = channelKind();
   refreshInputSelect();
   const label = stream?.getAudioTracks()[0]?.label;
   if (!label) return;
   // "Estéreo" solo si los dos lados traen audio; un canal mudo cuenta como mono.
-  const kind = inputChannels >= 2 && activeCh === 'mezcla' && chDb[0] != null ? ' · Estéreo' : inputChannels ? ' · Mono' : '';
+  const kind = channelKind();
   ui.input.textContent = `Entrada: ${label}${kind} · Versión ${VERSION_TAG}`;
 }
 function onTap() {
@@ -609,7 +633,7 @@ function diagFinish() {
 async function diagShare() {
   // El JSON se arma al compartir, para incluir la nota que escribiste.
   const info = { app: 'VinylBPM', version: VERSION_TAG, navegador: navigator.userAgent, frecuencia: diag.sr,
-    entrada: stream?.getAudioTracks()[0]?.label, nota: ui.diagNote.value.trim() || null, resumen: diag.summary,
+    entrada: stream?.getAudioTracks()[0]?.label, modoCompatible: compat, nota: ui.diagNote.value.trim() || null, resumen: diag.summary,
     ajustes: prefs, rango: config(), registro: diag.log };
   const files = diag.files = [diag.wav,
     new File([JSON.stringify(info, null, 1)], `vinylbpm-${diag.stamp}.json`, { type: 'application/json' })];
