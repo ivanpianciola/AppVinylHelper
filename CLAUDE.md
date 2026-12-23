@@ -20,4 +20,5 @@
   `Sources/BPMCore` (Swift) y `web/bpm-core.js` (JavaScript). Un cambio en uno va en el otro,
   con su test en los dos (`swift test`, `node --test web/test/*.test.mjs`).
 - La web app (`web/`) es la versión principal; se publica en GitHub Pages con cada push a `main`.
-- Al cambiar archivos de `web/`, subir `VERSION` en `web/sw.js` para que el iPhone tome la versión nueva.
+- Al cambiar archivos de `web/`, subir `VERSION` en `web/sw.js` y `VERSION_TAG` en `web/app.js` (el mismo número;
+  se muestra en la app como "Versión vN" para saber qué versión corre en el iPhone).

@@ -1,6 +1,6 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v16';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v17';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -131,7 +131,7 @@ async function start() {
     node.port.onmessage = e => onAudio(e.data.samples, e.data.endTime);
     const track = stream.getAudioTracks()[0];
     // Qué entrada usa el iPhone: así se ve si escucha por el cable o por el micrófono interno.
-    ui.input.textContent = 'Entrada: ' + (track.label || 'desconocida');
+    ui.input.textContent = `Entrada: ${track.label || 'desconocida'} · Versión ${VERSION_TAG}`;
     loadCalibration(track.label);
     // WebKit a veces no termina el micrófono al ir a segundo plano: lo silencia (llegan ceros).
     track.addEventListener('mute', () => {
@@ -173,7 +173,7 @@ function release() {
   stream && stream.getTracks().forEach(t => t.stop());
   ctx && ctx.close().catch(() => {});
   ctx = stream = node = detector = null;
-  ui.input.textContent = '';
+  ui.input.textContent = `Versión ${VERSION_TAG}`;
   clockOffset = null; clockSamples = [];
   clearPhase();
   wakeLock && wakeLock.release().catch(() => {}); wakeLock = null;
@@ -652,5 +652,6 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
+ui.input.textContent = `Versión ${VERSION_TAG}${DIAG ? ' · Diagnóstico' : ''}`;
 render();
 window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get bLive() { return bLive; }, get diag() { return diag; }, get deckA() { return deckA; }, get liveB() { return liveBpm(); }, laneRatio, loadCalibration, pickExternal, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
