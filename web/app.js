@@ -25,7 +25,7 @@ let windowSeconds = prefs.window === 6 ? 6 : 10;
 prefs.cals = prefs.cals && typeof prefs.cals === 'object' ? prefs.cals : {};
 let inputKey = '';
 let cal = 0, calHist = [];
-const BUILT_IN = /iphone|micr[oó]fono|microphone|built-?in/i;
+const BUILT_IN = /iphone|ipad|built-?in|intern/i;
 function loadCalibration(label) {
   inputKey = label || 'Entrada desconocida';
   // Versiones anteriores guardaban un solo ajuste, siempre medido con el micrófono del iPhone.
@@ -51,12 +51,42 @@ const history = [];
 const tap = new TapTempo();
 
 // ---- Audio ----
+// Sin cancelación de eco, supresión de ruido ni control de ganancia: esos filtros de "voz"
+// aplastan el bombo y los ataques que el detector necesita.
+const AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+let devicesSig = '', lastSignal = 0, NO_SIGNAL = '';
+async function audioInputs() {
+  try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch { return []; }
+}
+const sigOf = list => list.map(d => d.deviceId + '|' + d.label).join(',');
+/** Entrada externa conectada (iRig, interfaz, cable), si hay una; si no, null. */
+const pickExternal = list => list.find(d => d.label && d.deviceId !== 'default' && !BUILT_IN.test(d.label)) || null;
+
+/** Abre el audio prefiriendo una entrada externa: iOS no siempre la da por defecto. */
+async function openStream() {
+  let s = await navigator.mediaDevices.getUserMedia({ audio: { ...AUDIO } });
+  const ext = pickExternal(await audioInputs());   // los nombres solo se ven después del permiso
+  const cur = s.getAudioTracks()[0];
+  if (ext && cur && cur.getSettings().deviceId !== ext.deviceId && cur.label !== ext.label) {
+    try {
+      const s2 = await navigator.mediaDevices.getUserMedia({ audio: { ...AUDIO, deviceId: { exact: ext.deviceId } } });
+      s.getTracks().forEach(t => t.stop());
+      s = s2;
+    } catch { /* nos quedamos con la que dio el sistema */ }
+  }
+  devicesSig = sigOf(await audioInputs());
+  return s;
+}
+
 async function start() {
   ui.err.textContent = '';
   exitTap();   // Escuchar siempre arranca en AUTO
   // Si el micrófono sigue abierto desde la última vez (Parar solo pausa), se retoma sin volver a pedir permiso.
+  // Pero si mientras estaba parada se conectó o desconectó algo (el iRig), se abre de nuevo.
+  if (stream && sigOf(await audioInputs()) !== devicesSig) release();
   if (stream && ctx && node && stream.getAudioTracks()[0]?.readyState === 'live') {
     try {
+      lastSignal = performance.now();
       detector.reset(); clockOffset = null; clockSamples = []; clearPhase();
       shown = null; ui.bpm.classList.remove('stable'); ui.raw.textContent = '';
       await ctx.resume();
@@ -72,12 +102,13 @@ async function start() {
     return;
   }
   try {
-    // Sin cancelación de eco, supresión de ruido ni control de ganancia: esos filtros de "voz"
-    // aplastan el bombo y los ataques que el detector necesita.
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
-    });
-    ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    stream = await openStream();
+    // Misma frecuencia de muestreo que la entrada: en Safari, si difieren, puede llegar silencio.
+    const rate = stream.getAudioTracks()[0]?.getSettings?.().sampleRate;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    try { ctx = new AC(rate ? { latencyHint: 'interactive', sampleRate: rate } : { latencyHint: 'interactive' }); }
+    catch { ctx = new AC({ latencyHint: 'interactive' }); }
+    lastSignal = performance.now();
     await ctx.audioWorklet.addModule('worklet.js');
     const src = ctx.createMediaStreamSource(stream);
     node = new AudioWorkletNode(ctx, 'capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
@@ -151,6 +182,10 @@ function onAudio(samples, endTime) {
   syncClock(endTime);
   let sum = 0;
   for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  if (sum / samples.length > 1e-10) {   // por encima de -100 dB: llega audio
+    lastSignal = performance.now();
+    if (NO_SIGNAL && ui.err.textContent === NO_SIGNAL) ui.err.textContent = '';
+  }
   const db = 10 * Math.log10(sum / samples.length + 1e-12);
   const lv = Math.min(1, Math.max(0, (db + 60) / 60));
   ui.level.style.width = (lv * 100).toFixed(1) + '%';
@@ -427,6 +462,12 @@ function syncClock(endTime) {
 }
 function captureNow() { return clockOffset == null ? null : performance.now() / 1000 + clockOffset; }
 function frame() {
+  // Sin audio durante 4 s: lo decimos en vez de quedarnos esperando en silencio.
+  if (listening && performance.now() - lastSignal > 4000 && !ui.err.textContent) {
+    const label = stream?.getAudioTracks()[0]?.label || 'la entrada';
+    NO_SIGNAL = `No llega audio por ${label}. Revisa el cable y el volumen, o toca Parar y Escuchar.`;
+    ui.err.textContent = NO_SIGNAL;
+  }
   let a = 0;
   const now = captureNow();
   const ph = mode === 'tap' ? tapPhase : { anchor: phase.anchor == null ? null : phase.anchor + cal, period: phase.period };
@@ -498,4 +539,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 render();
-window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get deckA() { return deckA; }, laneRatio, loadCalibration, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get deckA() { return deckA; }, laneRatio, loadCalibration, pickExternal, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
