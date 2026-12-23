@@ -1,5 +1,5 @@
 // Cache para uso sin conexión. Sube VERSION al publicar cambios.
-const VERSION = 'vinylbpm-v15';
+const VERSION = 'vinylbpm-v16';
 const FILES = ['./', 'index.html', 'app.js', 'bpm-core.js', 'worklet.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
@@ -13,7 +13,11 @@ self.addEventListener('fetch', e => {
     e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request)));
     return;
   }
-  const network = fetch(e.request).then(r => {
+  // Siempre preguntamos al servidor si hay versión nueva (GitHub Pages deja guardar 10 min en caché).
+  const fresh = e.request.mode === 'navigate'
+    ? new Request(e.request.url, { cache: 'no-cache', credentials: 'same-origin' })
+    : new Request(e.request, { cache: 'no-cache' });
+  const network = fetch(fresh).then(r => {
     if (r.ok) { const copy = r.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); }
     return r;
   });

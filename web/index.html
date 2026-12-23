@@ -66,6 +66,10 @@ html.flipped #flip{background:var(--ink);border-color:var(--ink);color:var(--bg)
 #eye[aria-pressed=false] .open{display:none}
 #eye[aria-pressed=false] .shut{display:block}
 #lanesInfo.ok{color:var(--ok)}
+#diagBar{display:grid;gap:6px}
+#diagBar[hidden]{display:none}
+#diagBtn{height:44px;background:var(--warn);border-color:var(--warn);color:var(--bg)}
+#diagLinks{display:grid;gap:4px;font-size:14px}#diagLinks a{color:var(--deck-a)}
 #input{font-size:13px;color:var(--dim);margin:0;text-align:center}
 #input:empty{display:none}
 main.dual #history{display:none}
@@ -96,6 +100,7 @@ button:focus-visible,select:focus-visible{outline:3px solid var(--warn);outline-
   .controls .btn{height:52px}
   #listen{grid-column:1/-1}
   #lanes{height:72px}
+  #diagBar{grid-column:1}
   main.dual #status{display:none}
   main.dual #unit{margin-top:2px}
   main.dual #input{display:none}
@@ -121,6 +126,10 @@ button:focus-visible,select:focus-visible{outline:3px solid var(--warn);outline-
 </head>
 <body>
 <main>
+  <div id="diagBar" hidden>
+    <button class="btn" id="diagBtn">Grabar diagnóstico (30 s)</button>
+    <div id="diagLinks"></div>
+  </div>
   <header>
     <h1>VinylBPM</h1>
     <select id="range" aria-label="Rango de BPM">

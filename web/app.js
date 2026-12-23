@@ -1,10 +1,13 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
+const VERSION_TAG = 'v16';   // igual que VERSION en sw.js
+
 const $ = id => document.getElementById(id);
 const ui = {
   bpm: $('bpm'), conf: $('conf'), state: $('state'), raw: $('raw'), level: $('level'), err: $('err'),
   listen: $('listen'), reset: $('reset'), auto: $('auto'), tap: $('tap'), unit: $('unit'),
   fixA: $('fixA'), dual: $('dual'), lanes: $('lanes'), lanesInfo: $('lanesInfo'), input: $('input'), eye: $('eye'),
+  diagBar: $('diagBar'), diagBtn: $('diagBtn'), diagLinks: $('diagLinks'),
   range: $('range'), fast: $('fast'), precise: $('precise'), pulse: $('pulse'), ring: $('ring'), history: $('history'),
 };
 
@@ -40,7 +43,8 @@ function loadCalibration(label) {
 
 const config = () => {
   const min = Number(ui.range.value);
-  return { minBPM: min, maxBPM: min * 2, windowSeconds };
+  // Con A fijado, B se mide con una ventana corta para seguir el pitch mientras lo mueves.
+  return { minBPM: min, maxBPM: min * 2, windowSeconds: deckA ? B_WINDOW : windowSeconds };
 };
 
 // ---- Estado ----
@@ -191,13 +195,17 @@ function onAudio(samples, endTime) {
   ui.level.style.width = (lv * 100).toFixed(1) + '%';
   ui.level.style.background = lv > 0.95 ? '#ff7a7a' : 'var(--ok)';
 
+  if (diag?.rec) diagAudio(samples);
   const r = detector.process(samples);
   if (!r) return;
+  diagLog('lectura', { bpm: r.bpm, crudo: r.rawBPM, confianza: r.confidence, estable: r.isStable,
+    desdeBeat: r.secondsSinceLastBeat, periodo: r.beatPeriod, bVivo: bLive, a: deckA?.bpm ?? null, modo: mode, ajuste: cal, nivelDb: +db.toFixed(1) });
   ui.conf.style.width = (r.confidence * 100).toFixed(0) + '%';
   ui.conf.style.background = r.confidence > 0.6 ? 'var(--ok)' : r.confidence > 0.35 ? 'var(--warn)' : '#ff7a7a';
   ui.raw.textContent = 'Instantáneo ' + r.rawBPM.toFixed(2);
   shown = r.bpm;
   if (mode === 'tap') refreshTapPeriod();
+  if (deckA) updateLiveB(r, performance.now() / 1000);
   ui.bpm.classList.toggle('stable', r.isStable);
   autoState = r.bpm == null ? 'Escuchando… (necesita unos 5 s de ritmo claro)' : r.isStable ? 'Estable' : 'Ajustando';
   // 0,025 s: el detector registra el ataque un poco después del golpe real (medido en tests).
@@ -259,6 +267,7 @@ function refreshTapPeriod() {
   tapPhase.period = P;
 }
 function onTap() {
+  diagLog('tap', {});
   const b = tap.tap(performance.now() / 1000), n = tap.taps.length;
   if (n === 1) tapTimes = [];
   const c = captureNow();
@@ -314,19 +323,49 @@ function pendingTaps() {
 let deckA = null;          // { bpm, at }
 const GAIN = 10;           // la diferencia se dibuja ×10 para que 0,5 % de pitch se vea…
 const LINES = 8;
+let laneShown = null;      // separación dibujada: se acerca de a poco a la real para que se deslice
 /** Separación de las rayas de B relativa a las de A. Diferencias chicas ×10; las grandes se saturan
  *  entre 0,5 y 1,5 para que las rayas nunca se superpongan ni salgan de la escala. */
 const laneRatio = (a, b) => 1 + 0.5 * Math.tanh(2 * GAIN * (a / b - 1));
 
 /** Tempo del disco que suena en vivo (lo que muestra el número grande). */
-const liveBpm = () => (mode === 'tap' ? manualBpm : shown);
+const liveBpm = () => (mode === 'tap' ? manualBpm : deckA && bLive != null ? bLive : shown);
+
+// ---- B en vivo: seguir el pitch ----
+// La lectura normal promedia la ventana y usa una mediana: es estable pero llega tarde cuando el
+// tempo cambia. Para B usamos la lectura instantánea de una ventana de 5 s y, si el tempo viene
+// cambiando, la proyectamos media ventana hacia adelante (que es lo que se atrasa).
+const B_WINDOW = 5;
+let bRaw = [], bLive = null;
+function resetLiveB() { bRaw = []; bLive = null; }
+function updateLiveB(r, t) {
+  if (r.confidence < 0.35) return;
+  // Un valor muy lejos de lo que venía (otro disco, o un error) reinicia el seguimiento.
+  if (bLive != null && Math.abs(r.rawBPM - bLive) > 4) bRaw = [];
+  bRaw.push([t, r.rawBPM]);
+  while (bRaw.length && t - bRaw[0][0] > 1.5) bRaw.shift();
+  let est = r.rawBPM;
+  if (bRaw.length >= 4) {
+    const n = bRaw.length, mt = bRaw.reduce((a, p) => a + p[0], 0) / n, mb = bRaw.reduce((a, p) => a + p[1], 0) / n;
+    let num = 0, den = 0;
+    for (const [x, y] of bRaw) { num += (x - mt) * (y - mb); den += (x - mt) ** 2; }
+    const slope = den > 0 ? num / den : 0;           // BPM por segundo
+    const now = mb + slope * (t - mt);
+    // Proyección de 1,9 s (algo menos que media ventana): menos atraso sin pasarse mucho al soltar el pitch.
+    est = Math.abs(slope) > 0.05 ? now + slope * 1.9 : now;
+  }
+  bLive = bLive == null || Math.abs(est - bLive) > 4 ? est : bLive + 0.8 * (est - bLive);
+}
 
 function toggleDeckA() {
-  if (deckA) { deckA = null; render(); return; }
+  diagLog(deckA ? 'soltarA' : 'fijarA', { bpm: liveBpm() });
+  if (deckA) { deckA = null; resetLiveB(); detector && detector.setConfig(config()); render(); return; }
   const bpm = liveBpm();
   if (bpm == null) { ui.err.textContent = 'Espera a que haya una lectura para fijar A.'; return; }
   ui.err.textContent = '';
   deckA = { bpm, at: performance.now() };
+  resetLiveB(); laneShown = null;
+  detector && detector.setConfig(config());
   // Empezamos a medir B desde cero.
   detector && detector.reset();
   exitTap(); shown = null; clearPhase(); history.length = 0; ui.bpm.classList.remove('stable');
@@ -385,13 +424,77 @@ function drawLanes(bBpm, ok) {
     return;
   }
   // B: mismo origen; separación según la relación de tempos (amplificada).
-  const ratio = laneRatio(deckA.bpm, bBpm);   // >1: B más lento → rayas más separadas
+  const target = laneRatio(deckA.bpm, bBpm);   // >1: B más lento → rayas más separadas
+  if (laneShown == null) laneShown = target;
+  const ratio = laneShown;
   g.strokeStyle = colB;
   for (let k = 0; k < LINES * 3; k++) {
     const x = x0 + k * step * ratio;
     if (x > w - 4) break;
     g.beginPath(); g.moveTo(x, mid + 4); g.lineTo(x, h - 8); g.stroke();
   }
+}
+
+// ---- Diagnóstico (abrir la app con ?diag) ----
+// Graba 30 s del audio que entra y todo lo que la app calcula, para analizarlo fuera del teléfono.
+// Nada sale del iPhone salvo que lo compartas tú.
+const DIAG = new URLSearchParams(location.search).has('diag');
+const DIAG_SECONDS = 30;
+let diag = null;   // { rec, t0, sr, chunks, n, log, files }
+function diagLog(type, data) {
+  if (diag?.rec) diag.log.push({ t: +(performance.now() / 1000 - diag.t0).toFixed(3), tipo: type, ...data });
+}
+function diagAudio(samples) {
+  diag.chunks.push(samples); diag.n += samples.length;   // el worklet entrega un buffer nuevo cada vez
+  if (diag.n >= diag.sr * DIAG_SECONDS) diagFinish();
+  else ui.diagBtn.textContent = `Grabando… ${Math.ceil(DIAG_SECONDS - diag.n / diag.sr)} s`;
+}
+function diagStart() {
+  if (!listening || !ctx) { ui.err.textContent = 'Toca Escuchar antes de grabar el diagnóstico.'; return; }
+  diag = { rec: true, t0: performance.now() / 1000, sr: ctx.sampleRate, chunks: [], n: 0, log: [], files: null };
+  diagLog('inicio', { entrada: stream?.getAudioTracks()[0]?.label, ajuste: cal, a: deckA?.bpm ?? null, modo: mode });
+}
+function wav(chunks, n, sr) {
+  const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+  let o = 44;
+  for (const c of chunks) for (let i = 0; i < c.length; i++, o += 2) v.setInt16(o, Math.max(-1, Math.min(1, c[i])) * 32767, true);
+  return buf;
+}
+function diagFinish() {
+  diag.rec = false;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const info = { app: 'VinylBPM', version: VERSION_TAG, navegador: navigator.userAgent, frecuencia: diag.sr,
+    entrada: stream?.getAudioTracks()[0]?.label, ajustes: prefs, rango: config(), registro: diag.log };
+  diag.files = [
+    new File([wav(diag.chunks, diag.n, diag.sr)], `vinylbpm-${stamp}.wav`, { type: 'audio/wav' }),
+    new File([JSON.stringify(info, null, 1)], `vinylbpm-${stamp}.json`, { type: 'application/json' }),
+  ];
+  diag.chunks = [];
+  ui.diagBtn.textContent = 'Compartir diagnóstico';
+}
+async function diagShare() {
+  const files = diag.files;
+  try {
+    if (navigator.canShare?.({ files })) { await navigator.share({ files, title: 'Diagnóstico VinylBPM' }); return; }
+  } catch (e) { if (e?.name === 'AbortError') return; }
+  // Sin hoja de compartir: enlaces para descargar cada archivo.
+  ui.diagLinks.innerHTML = '';
+  for (const f of files) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(f); a.download = f.name; a.textContent = 'Descargar ' + f.name;
+    ui.diagLinks.append(a);
+  }
+}
+if (DIAG) {
+  ui.diagBar.hidden = false;
+  ui.diagBtn.addEventListener('click', () => {
+    if (diag?.files) diagShare();
+    else if (!diag?.rec) diagStart();
+  });
 }
 
 // ---- Interfaz ----
@@ -408,7 +511,8 @@ function render() {
     ui.unit.textContent = pending ? `TAP · ${pending}/3 para actualizar`
       : shown != null ? `TAP · Auto ${shown.toFixed(1)}` : 'TAP';
   } else {
-    ui.bpm.textContent = shown == null ? '–––.–' : shown.toFixed(1);
+    const v = deckA && bLive != null ? bLive : shown;
+    ui.bpm.textContent = v == null ? '–––.–' : v.toFixed(1);
     ui.unit.textContent = pending ? `TAP ${pending}/3 · Sigue tocando para modo manual`
       : Math.abs(cal) >= 0.005 ? `BPM · Ajuste ${cal > 0 ? '+' : '−'}${Math.round(Math.abs(cal) * 1000)} ms` : 'BPM';
   }
@@ -461,7 +565,17 @@ function syncClock(endTime) {
   clockOffset = Math.max(...clockSamples.map(c => c[1]));
 }
 function captureNow() { return clockOffset == null ? null : performance.now() / 1000 + clockOffset; }
+function animateLanes() {
+  if (!deckA || ui.dual.hidden) return;
+  const b = liveBpm();
+  if (b == null || laneShown == null) return;
+  const target = laneRatio(deckA.bpm, b);
+  if (Math.abs(target - laneShown) < 0.0005) return;
+  laneShown += (target - laneShown) * 0.18;
+  drawLanes(b, Math.abs(b - deckA.bpm) < 0.1);
+}
 function frame() {
+  animateLanes();
   // Sin audio durante 4 s: lo decimos en vez de quedarnos esperando en silencio.
   if (listening && performance.now() - lastSignal > 4000 && !ui.err.textContent) {
     const label = stream?.getAudioTracks()[0]?.label || 'la entrada';
@@ -504,7 +618,7 @@ ui.reset.addEventListener('click', () => {
   render();
 });
 ui.tap.addEventListener('pointerdown', e => { e.preventDefault(); onTap(); });
-ui.auto.addEventListener('click', () => { exitTap(true); render(); });
+ui.auto.addEventListener('click', () => { diagLog('auto', { error: autoError() }); exitTap(true); render(); });
 ui.fixA.addEventListener('click', toggleDeckA);
 ui.eye.addEventListener('click', () => { prefs.help = prefs.help === false; savePrefs(); renderDecks(); });
 const applyConfig = () => {
@@ -539,4 +653,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 render();
-window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get deckA() { return deckA; }, laneRatio, loadCalibration, pickExternal, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get bLive() { return bLive; }, get diag() { return diag; }, get deckA() { return deckA; }, get liveB() { return liveBpm(); }, laneRatio, loadCalibration, pickExternal, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
