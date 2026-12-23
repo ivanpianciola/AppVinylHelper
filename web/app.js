@@ -1,6 +1,6 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v18';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v20';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -57,7 +57,7 @@ const tap = new TapTempo();
 // ---- Audio ----
 // Sin cancelación de eco, supresión de ruido ni control de ganancia: esos filtros de "voz"
 // aplastan el bombo y los ataques que el detector necesita.
-const AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+const AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } };
 let devicesSig = '', lastSignal = 0, NO_SIGNAL = '', LOW_SIGNAL = '', levelDb = null;
 // Por debajo de esto no hay música utilizable (en un diagnóstico real, a −74 dB solo llegaba zumbido
 // de 50 Hz y el detector inventaba tempos): no mostramos lecturas y avisamos.
@@ -118,6 +118,8 @@ async function start() {
     lastSignal = performance.now(); levelDb = null;
     await ctx.audioWorklet.addModule('worklet.js');
     const src = ctx.createMediaStreamSource(stream);
+    // Por defecto (channelCountMode 'max') el nodo recibe tantos canales como trae la entrada:
+    // mono del micrófono, o los dos canales de una interfaz estéreo sin mezclar.
     node = new AudioWorkletNode(ctx, 'capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
     const mute = ctx.createGain(); mute.gain.value = 0;   // el worklet sólo corre si está conectado a la salida
     src.connect(node).connect(mute).connect(ctx.destination);
@@ -131,10 +133,10 @@ async function start() {
       window.__testStart = ctx.currentTime + 0.1; player.start(window.__testStart);
     }
     detector = new BPMDetector(ctx.sampleRate, config());
-    node.port.onmessage = e => onAudio(e.data.samples, e.data.endTime);
+    node.port.onmessage = e => onAudio(e.data.samples, e.data.endTime, e.data);
     const track = stream.getAudioTracks()[0];
     // Qué entrada usa el iPhone: así se ve si escucha por el cable o por el micrófono interno.
-    ui.input.textContent = `Entrada: ${track.label || 'desconocida'} · Versión ${VERSION_TAG}`;
+    updateInputLabel();
     loadCalibration(track.label);
     // WebKit a veces no termina el micrófono al ir a segundo plano: lo silencia (llegan ceros).
     track.addEventListener('mute', () => {
@@ -184,7 +186,17 @@ function release() {
   render();
 }
 
-function onAudio(samples, endTime) {
+let inputChannels = 0, chDb = [null, null];
+function onAudio(samples, endTime, msg = {}) {
+  if (msg.channels !== inputChannels) { inputChannels = msg.channels || 1; updateInputLabel(); }
+  if (msg.left) {
+    // Nivel de cada canal (para ver si llegan dos señales distintas, como con MONO SPLIT).
+    for (const [k, ch] of [[0, msg.left], [1, msg.right]]) {
+      let q = 0; for (let i = 0; i < ch.length; i++) q += ch[i] * ch[i];
+      const d = 10 * Math.log10(q / ch.length + 1e-12);
+      chDb[k] = chDb[k] == null ? d : 0.9 * chDb[k] + 0.1 * d;
+    }
+  }
   if (!detector) return;
   syncClock(endTime);
   let sum = 0;
@@ -205,11 +217,12 @@ function onAudio(samples, endTime) {
     const msg = `Señal muy baja (${Math.round(levelDb)}\u00a0dB) por ${label}. Sube el nivel de la interfaz o el volumen de auriculares del mixer.`;
     if (!ui.err.textContent || ui.err.textContent === LOW_SIGNAL) { ui.err.textContent = msg; LOW_SIGNAL = msg; }
   } else if (LOW_SIGNAL && ui.err.textContent === LOW_SIGNAL) { ui.err.textContent = ''; LOW_SIGNAL = ''; }
-  if (diag?.rec) diagAudio(samples);
+  if (diag?.rec) diagAudio(samples, msg);
   const r = detector.process(samples);
   if (!r) return;
   diagLog('lectura', { bpm: r.bpm, crudo: r.rawBPM, confianza: r.confidence, estable: r.isStable,
-    desdeBeat: r.secondsSinceLastBeat, periodo: r.beatPeriod, bVivo: bLive, a: deckA?.bpm ?? null, modo: mode, ajuste: cal, nivelDb: +db.toFixed(1), debil: weak });
+    desdeBeat: r.secondsSinceLastBeat, periodo: r.beatPeriod, bVivo: bLive, a: deckA?.bpm ?? null, modo: mode, ajuste: cal, nivelDb: +db.toFixed(1), debil: weak,
+    nivelIzqDb: chDb[0] == null ? null : +chDb[0].toFixed(1), nivelDerDb: chDb[1] == null ? null : +chDb[1].toFixed(1) });
   if (weak) { autoState = 'Señal muy baja'; render(); return; }   // no inventamos un tempo a partir del ruido
   ui.conf.style.width = (r.confidence * 100).toFixed(0) + '%';
   ui.conf.style.background = r.confidence > 0.6 ? 'var(--ok)' : r.confidence > 0.35 ? 'var(--warn)' : '#ff7a7a';
@@ -276,6 +289,11 @@ function refreshTapPeriod() {
   if (tapPhase.anchor != null && tapPhase.period && now != null)
     tapPhase.anchor += Math.floor((now - tapPhase.anchor) / tapPhase.period) * tapPhase.period;
   tapPhase.period = P;
+}
+function updateInputLabel() {
+  const label = stream?.getAudioTracks()[0]?.label;
+  if (!label) return;
+  ui.input.textContent = `Entrada: ${label}${inputChannels >= 2 ? ' · Estéreo' : inputChannels === 1 ? ' · Mono' : ''} · Versión ${VERSION_TAG}`;
 }
 function onTap() {
   diagLog('tap', {});
@@ -347,12 +365,17 @@ const liveBpm = () => (mode === 'tap' ? manualBpm : deckA && bLive != null ? bLi
 // tempo cambia. Para B usamos la lectura instantánea de una ventana de 5 s y, si el tempo viene
 // cambiando, la proyectamos media ventana hacia adelante (que es lo que se atrasa).
 const B_WINDOW = 5;
-let bRaw = [], bLive = null;
-function resetLiveB() { bRaw = []; bLive = null; }
+let bRaw = [], bLive = null, bPending = [];
+function resetLiveB() { bRaw = []; bLive = null; bPending = []; }
 function updateLiveB(r, t) {
   if (r.confidence < 0.35) return;
-  // Un valor muy lejos de lo que venía (otro disco, o un error) reinicia el seguimiento.
-  if (bLive != null && Math.abs(r.rawBPM - bLive) > 4) bRaw = [];
+  // Un valor muy lejos de lo que venía puede ser otro disco o una lectura falsa (en un diagnóstico
+  // real apareció un 80 suelto en medio de 120). Solo se acepta si la lectura siguiente lo confirma.
+  if (bLive != null && Math.abs(r.rawBPM - bLive) > 4) {
+    bPending.push(r.rawBPM);
+    if (bPending.length < 2 || Math.abs(bPending.at(-1) - bPending.at(-2)) > 1.5) return;
+    bRaw = []; bLive = null; bPending = [];
+  } else bPending = [];
   bRaw.push([t, r.rawBPM]);
   while (bRaw.length && t - bRaw[0][0] > 1.5) bRaw.shift();
   let est = r.rawBPM;
@@ -362,10 +385,10 @@ function updateLiveB(r, t) {
     for (const [x, y] of bRaw) { num += (x - mt) * (y - mb); den += (x - mt) ** 2; }
     const slope = den > 0 ? num / den : 0;           // BPM por segundo
     const now = mb + slope * (t - mt);
-    // Proyección de 1,9 s (algo menos que media ventana): menos atraso sin pasarse mucho al soltar el pitch.
-    est = Math.abs(slope) > 0.05 ? now + slope * 1.9 : now;
+    // Proyección de 1 s: ajustada con audio real (movimientos suaves de pitch) y con bajadas rápidas sintéticas.
+    est = Math.abs(slope) > 0.05 ? now + slope * 1.0 : now;
   }
-  bLive = bLive == null || Math.abs(est - bLive) > 4 ? est : bLive + 0.8 * (est - bLive);
+  bLive = bLive == null ? est : bLive + 0.6 * (est - bLive);
 }
 
 function toggleDeckA() {
@@ -373,6 +396,9 @@ function toggleDeckA() {
   if (deckA) { deckA = null; resetLiveB(); detector && detector.setConfig(config()); render(); return; }
   const bpm = liveBpm();
   if (bpm == null) { ui.err.textContent = 'Espera a que haya una lectura para fijar A.'; return; }
+  // En AUTO, solo una lectura estable: la primera del arranque puede ser errónea
+  // (en un diagnóstico real fue 80,2 en un disco de 120).
+  if (mode !== 'tap' && !ui.bpm.classList.contains('stable')) { ui.err.textContent = 'Espera a que diga "Estable" para fijar A.'; return; }
   ui.err.textContent = '';
   deckA = { bpm, at: performance.now() };
   resetLiveB(); laneShown = null;
@@ -455,24 +481,28 @@ let diag = null;   // { rec, t0, sr, chunks, n, log, files }
 function diagLog(type, data) {
   if (diag?.rec) diag.log.push({ t: +(performance.now() / 1000 - diag.t0).toFixed(3), tipo: type, ...data });
 }
-function diagAudio(samples) {
-  diag.chunks.push(samples); diag.n += samples.length;   // el worklet entrega un buffer nuevo cada vez
+function diagAudio(samples, msg) {
+  // Con entrada estéreo se graban los dos canales por separado (WAV de 2 canales).
+  diag.chunks.push(msg.left ? [msg.left, msg.right] : [samples]); diag.n += samples.length;   // buffers nuevos cada vez
   if (diag.n >= diag.sr * DIAG_SECONDS) diagFinish();
   else ui.diagBtn.textContent = `Grabando… ${Math.ceil(DIAG_SECONDS - diag.n / diag.sr)} s`;
 }
 function diagStart() {
   if (!listening || !ctx) { ui.err.textContent = 'Toca Escuchar antes de grabar el diagnóstico.'; return; }
   diag = { rec: true, t0: performance.now() / 1000, sr: ctx.sampleRate, chunks: [], n: 0, log: [], files: null };
-  diagLog('inicio', { entrada: stream?.getAudioTracks()[0]?.label, ajuste: cal, a: deckA?.bpm ?? null, modo: mode });
+  diagLog('inicio', { entrada: stream?.getAudioTracks()[0]?.label, canales: inputChannels,
+    ajustesPista: stream?.getAudioTracks()[0]?.getSettings?.(), ajuste: cal, a: deckA?.bpm ?? null, modo: mode });
 }
 function wav(chunks, n, sr) {
-  const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const nc = chunks.some(c => c.length === 2) ? 2 : 1;
+  const buf = new ArrayBuffer(44 + n * 2 * nc), v = new DataView(buf);
   const str = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
-  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
-  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true);
-  v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2 * nc, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, nc, true); v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2 * nc, true); v.setUint16(32, 2 * nc, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2 * nc, true);
   let o = 44;
-  for (const c of chunks) for (let i = 0; i < c.length; i++, o += 2) v.setInt16(o, Math.max(-1, Math.min(1, c[i])) * 32767, true);
+  const put = x => { v.setInt16(o, Math.max(-1, Math.min(1, x)) * 32767, true); o += 2; };
+  for (const c of chunks) for (let i = 0; i < c[0].length; i++) for (let k = 0; k < nc; k++) put((c[k] || c[0])[i]);
   return buf;
 }
 function diagFinish() {
