@@ -1,6 +1,6 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v20';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v21';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -186,9 +186,17 @@ function release() {
   render();
 }
 
-let inputChannels = 0, chDb = [null, null];
+let inputChannels = 0, chDb = [null, null], activeCh = 'mezcla';
+/** Qué canales traen audio: Safari entrega el micrófono del iPhone como estéreo con un canal mudo. */
+function channelsInUse() {
+  if (inputChannels < 2 || chDb[0] == null) return 'mezcla';
+  const [l, r] = chDb;
+  if (r < l - 40 || r < -100) return 'izquierdo';
+  if (l < r - 40 || l < -100) return 'derecho';
+  return 'mezcla';
+}
 function onAudio(samples, endTime, msg = {}) {
-  if (msg.channels !== inputChannels) { inputChannels = msg.channels || 1; updateInputLabel(); }
+  if (msg.channels !== inputChannels) { inputChannels = msg.channels || 1; chDb = [null, null]; updateInputLabel(); }
   if (msg.left) {
     // Nivel de cada canal (para ver si llegan dos señales distintas, como con MONO SPLIT).
     for (const [k, ch] of [[0, msg.left], [1, msg.right]]) {
@@ -196,6 +204,11 @@ function onAudio(samples, endTime, msg = {}) {
       const d = 10 * Math.log10(q / ch.length + 1e-12);
       chDb[k] = chDb[k] == null ? d : 0.9 * chDb[k] + 0.1 * d;
     }
+    const use = channelsInUse();
+    if (use !== activeCh) { activeCh = use; updateInputLabel(); }
+    // Si un canal está mudo, usamos solo el que tiene señal: promediarlo con silencio baja 6 dB el nivel.
+    if (use === 'izquierdo') samples = msg.left;
+    else if (use === 'derecho') samples = msg.right;
   }
   if (!detector) return;
   syncClock(endTime);
@@ -293,7 +306,9 @@ function refreshTapPeriod() {
 function updateInputLabel() {
   const label = stream?.getAudioTracks()[0]?.label;
   if (!label) return;
-  ui.input.textContent = `Entrada: ${label}${inputChannels >= 2 ? ' · Estéreo' : inputChannels === 1 ? ' · Mono' : ''} · Versión ${VERSION_TAG}`;
+  // "Estéreo" solo si los dos lados traen audio; un canal mudo cuenta como mono.
+  const kind = inputChannels >= 2 && activeCh === 'mezcla' && chDb[0] != null ? ' · Estéreo' : inputChannels ? ' · Mono' : '';
+  ui.input.textContent = `Entrada: ${label}${kind} · Versión ${VERSION_TAG}`;
 }
 function onTap() {
   diagLog('tap', {});
