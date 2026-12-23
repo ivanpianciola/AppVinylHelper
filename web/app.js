@@ -20,8 +20,23 @@ applyFlip();
 let windowSeconds = prefs.window === 6 ? 6 : 10;
 // Ajuste de fase aprendido de tus toques (segundos que se suman a la fase automática).
 // Corrige la demora del micrófono del teléfono, que no se puede medir desde la web.
-let cal = Number.isFinite(prefs.cal) ? prefs.cal : 0;
-let calHist = Array.isArray(prefs.calHist) ? prefs.calHist.filter(Number.isFinite) : [];
+// Cada entrada tiene su propia demora (el micrófono suma el viaje del sonido por el aire; un cable
+// USB como el iRig no), así que el ajuste se guarda por entrada: prefs.cals[nombre] = { cal, hist }.
+prefs.cals = prefs.cals && typeof prefs.cals === 'object' ? prefs.cals : {};
+let inputKey = '';
+let cal = 0, calHist = [];
+const BUILT_IN = /iphone|micr[oó]fono|microphone|built-?in/i;
+function loadCalibration(label) {
+  inputKey = label || 'Entrada desconocida';
+  // Versiones anteriores guardaban un solo ajuste, siempre medido con el micrófono del iPhone.
+  if (!prefs.cals[inputKey] && Number.isFinite(prefs.cal) && BUILT_IN.test(inputKey)) {
+    prefs.cals[inputKey] = { cal: prefs.cal, hist: Array.isArray(prefs.calHist) ? prefs.calHist : [prefs.cal] };
+    delete prefs.cal; delete prefs.calHist; savePrefs();
+  }
+  const c = prefs.cals[inputKey];
+  cal = c && Number.isFinite(c.cal) ? c.cal : 0;
+  calHist = c && Array.isArray(c.hist) ? c.hist.filter(Number.isFinite) : [];
+}
 
 const config = () => {
   const min = Number(ui.range.value);
@@ -82,6 +97,7 @@ async function start() {
     const track = stream.getAudioTracks()[0];
     // Qué entrada usa el iPhone: así se ve si escucha por el cable o por el micrófono interno.
     ui.input.textContent = 'Entrada: ' + (track.label || 'desconocida');
+    loadCalibration(track.label);
     // WebKit a veces no termina el micrófono al ir a segundo plano: lo silencia (llegan ceros).
     track.addEventListener('mute', () => {
       if (listening) ui.err.textContent = 'El sistema pausó el micrófono (pantalla bloqueada u otra app). Vuelve a la app; si no se recupera, toca Parar y Escuchar.';
@@ -240,7 +256,7 @@ function commitCalibration() {
   calHist = [...calHist, sessionOffset].slice(-3).map(v => ref + wrap(v - ref, P));
   const sorted = calHist.slice().sort((a, b) => a - b);
   cal = sorted[Math.floor(sorted.length / 2)];
-  prefs.cal = cal; prefs.calHist = calHist; savePrefs();
+  prefs.cals[inputKey] = { cal, hist: calHist }; savePrefs();
   sessionOffset = null;
 }
 function exitTap(commit = false) {
@@ -482,4 +498,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 render();
-window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get deckA() { return deckA; }, laneRatio, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
+window.__vinylbpm = { get shown() { return shown; }, get listening() { return listening; }, get mode() { return mode; }, get deckA() { return deckA; }, laneRatio, loadCalibration, get cal() { return cal; }, phase, tapPhase, captureNow, get ctxTime() { return ctx && ctx.currentTime; } }; // para tests
