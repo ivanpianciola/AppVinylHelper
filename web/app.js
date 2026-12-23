@@ -1,6 +1,6 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v24';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v25';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -8,6 +8,7 @@ const ui = {
   listen: $('listen'), reset: $('reset'), auto: $('auto'), tap: $('tap'), unit: $('unit'),
   fixA: $('fixA'), dual: $('dual'), lanes: $('lanes'), lanesInfo: $('lanesInfo'), input: $('input'), eye: $('eye'),
   diagBar: $('diagBar'), diagBtn: $('diagBtn'), diagLinks: $('diagLinks'), inputSel: $('inputSel'),
+  diagMarks: $('diagMarks'), diagSummary: $('diagSummary'), diagNote: $('diagNote'),
   range: $('range'), fast: $('fast'), precise: $('precise'), pulse: $('pulse'), ring: $('ring'), history: $('history'),
 };
 
@@ -515,10 +516,11 @@ function drawLanes(bBpm, ok) {
 }
 
 // ---- Diagnóstico (abrir la app con ?diag) ----
-// Graba 30 s del audio que entra y todo lo que la app calcula, para analizarlo fuera del teléfono.
+// Graba 60 s del audio que entra y todo lo que la app calcula, para analizarlo fuera del teléfono.
 // Nada sale del iPhone salvo que lo compartas tú.
 const DIAG = new URLSearchParams(location.search).has('diag');
-const DIAG_SECONDS = 60;
+// Duración: 60 s, o la que indique ?diag=N (entre 10 y 120).
+const DIAG_SECONDS = Math.min(120, Math.max(10, Number(new URLSearchParams(location.search).get('diag')) || 60));
 let diag = null;   // { rec, t0, sr, chunks, n, log, files }
 function diagLog(type, data) {
   if (diag?.rec) diag.log.push({ t: +(performance.now() / 1000 - diag.t0).toFixed(3), tipo: type, ...data });
@@ -532,6 +534,8 @@ function diagAudio(samples, msg) {
 function diagStart() {
   if (!listening || !ctx) { ui.err.textContent = 'Toca Escuchar antes de grabar el diagnóstico.'; return; }
   diag = { rec: true, t0: performance.now() / 1000, sr: ctx.sampleRate, chunks: [], n: 0, log: [], files: null };
+  ui.diagMarks.hidden = false; ui.diagSummary.hidden = true; ui.diagNote.hidden = true;
+  diagScreen();
   audioInputs().then(list => diagLog('entradas', { lista: list.map(d => ({ nombre: d.label, id: (d.deviceId || '').slice(0, 8), grupo: (d.groupId || '').slice(0, 8) })) }));
   diagLog('inicio', { entrada: stream?.getAudioTracks()[0]?.label, canales: inputChannels,
     ajustesPista: stream?.getAudioTracks()[0]?.getSettings?.(), ajuste: cal, a: deckA?.bpm ?? null, modo: mode });
@@ -548,22 +552,69 @@ function wav(chunks, n, sr) {
   for (const c of chunks) for (let i = 0; i < c[0].length; i++) for (let k = 0; k < nc; k++) put((c[k] || c[0])[i]);
   return buf;
 }
+/** Lo que muestra la pantalla, para registrarlo junto con la señal. */
+const screenNow = () => ({ numero: ui.bpm.textContent, unidad: ui.unit.textContent, estado: ui.state.textContent,
+  instantaneo: ui.raw.textContent || null, ayuda: deckA ? ui.lanesInfo.textContent : null,
+  aviso: ui.err.textContent || null, entrada: ui.input.textContent, boton: ui.listen.textContent });
+function diagScreen() {
+  if (!diag?.rec) return;
+  const s = screenNow(), k = JSON.stringify(s);
+  if (k !== diag.lastScreen) { diag.lastScreen = k; diagLog('pantalla', s); }
+}
+const medianOf = v => { const a = v.slice().sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
+/** Resumen en palabras de lo que pasó, para leerlo en el teléfono y dentro del diagnóstico. */
+function diagSummary(log) {
+  const out = [], L = log.filter(x => x.tipo === 'lectura'), ini = log.find(x => x.tipo === 'inicio');
+  const ent = log.find(x => x.tipo === 'entradas');
+  const usedMic = BUILT_IN.test(ini?.entrada || '');
+  if (ent) {
+    const ext = ent.lista.filter(d => d.nombre && !BUILT_IN.test(d.nombre));
+    out.push(ext.length ? `Entradas que ofrecía el iPhone: ${ent.lista.map(d => d.nombre).join(', ')}.`
+      : 'El iPhone solo ofreció el micrófono: no vio el iRig ni otra entrada externa.');
+  }
+  out.push(`Entrada usada: ${ini?.entrada || 'desconocida'}${usedMic ? ' (escucha la sala, no el mixer)' : ''}.`);
+  if (L.length) {
+    const lv = medianOf(L.map(x => x.nivelDb)), weak = L.filter(x => x.debil).length / L.length;
+    out.push(`Nivel típico de entrada: ${Math.round(lv)} dB${lv < -50 ? ' (bajo; con señal de línea suele estar entre −30 y −10)' : ''}.` +
+      (weak > 0.05 ? ` Señal muy baja en el ${Math.round(weak * 100)} % de las lecturas.` : ''));
+    const bpms = L.map(x => x.crudo).filter(Number.isFinite);
+    const lo = Math.min(...bpms), hi = Math.max(...bpms);
+    if (hi / lo > 1.25) out.push(`Las lecturas saltaron entre ${lo.toFixed(1)} y ${hi.toFixed(1)} BPM: posible confusión de tempo (mitad, doble, 2/3 o 3/4).`);
+  }
+  const fix = log.filter(x => x.tipo === 'fijarA');
+  if (fix.length) {
+    out.push(`Fijaste A en ${fix.map(f => f.bpm?.toFixed(1)).join(', ')} BPM.`);
+    const b = L.filter(x => x.t > fix.at(-1).t && x.bVivo != null).map(x => x.bVivo);
+    if (b.length) out.push(`B se midió entre ${Math.min(...b).toFixed(1)} y ${Math.max(...b).toFixed(1)} BPM.`);
+    if (usedMic) out.push('Ojo: B se midió con el micrófono, así que no es el disco del CUE.');
+  }
+  const marks = log.filter(x => x.tipo === 'marca');
+  if (marks.length) out.push('Marcas: ' + marks.map(m => `${m.texto} (${m.t.toFixed(0)} s)`).join(', ') + '.');
+  // Espacio que no se corta entre número y unidad, y signo menos tipográfico.
+  return out.map(l => l.replace(/(\d) (BPM|dB|%|s\))/g, '$1\u00a0$2').replace(/(^|[\s(])-(\d)/g, '$1−$2'));
+}
 function diagFinish() {
   diag.rec = false;
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const info = { app: 'VinylBPM', version: VERSION_TAG, navegador: navigator.userAgent, frecuencia: diag.sr,
-    entrada: stream?.getAudioTracks()[0]?.label, ajustes: prefs, rango: config(), registro: diag.log };
-  diag.files = [
-    new File([wav(diag.chunks, diag.n, diag.sr)], `vinylbpm-${stamp}.wav`, { type: 'audio/wav' }),
-    new File([JSON.stringify(info, null, 1)], `vinylbpm-${stamp}.json`, { type: 'application/json' }),
-  ];
+  diag.stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  diag.wav = new File([wav(diag.chunks, diag.n, diag.sr)], `vinylbpm-${diag.stamp}.wav`, { type: 'audio/wav' });
   diag.chunks = [];
+  diag.summary = diagSummary(diag.log);
+  ui.diagMarks.hidden = true;
+  ui.diagSummary.innerHTML = '';
+  for (const line of diag.summary) { const li = document.createElement('li'); li.textContent = line; ui.diagSummary.append(li); }
+  ui.diagSummary.hidden = false;
+  ui.diagNote.hidden = false; ui.diagNote.value = '';
   ui.diagBtn.textContent = 'Compartir diagnóstico';
 }
 async function diagShare() {
-  const files = diag.files;
+  // El JSON se arma al compartir, para incluir la nota que escribiste.
+  const info = { app: 'VinylBPM', version: VERSION_TAG, navegador: navigator.userAgent, frecuencia: diag.sr,
+    entrada: stream?.getAudioTracks()[0]?.label, nota: ui.diagNote.value.trim() || null, resumen: diag.summary,
+    ajustes: prefs, rango: config(), registro: diag.log };
+  const files = diag.files = [diag.wav,
+    new File([JSON.stringify(info, null, 1)], `vinylbpm-${diag.stamp}.json`, { type: 'application/json' })];
   try {
-    if (navigator.canShare?.({ files })) { await navigator.share({ files, title: 'Diagnóstico VinylBPM' }); return; }
+    if (navigator.canShare?.({ files })) { await navigator.share({ files, title: 'Diagnóstico VinylBPM' }); diagReset(); return; }
   } catch (e) { if (e?.name === 'AbortError') return; }
   // Sin hoja de compartir: enlaces para descargar cada archivo.
   ui.diagLinks.innerHTML = '';
@@ -573,12 +624,35 @@ async function diagShare() {
     ui.diagLinks.append(a);
   }
 }
+/** Después de compartir, se puede grabar otro. */
+function diagReset() {
+  diag = null;
+  ui.diagSummary.hidden = true; ui.diagNote.hidden = true; ui.diagMarks.hidden = true;
+  ui.diagBtn.textContent = `Grabar diagnóstico (${DIAG_SECONDS} s)`;
+}
 if (DIAG) {
   ui.diagBar.hidden = false;
+  ui.diagBtn.textContent = `Grabar diagnóstico (${DIAG_SECONDS} s)`;
   ui.diagBtn.addEventListener('click', () => {
-    if (diag?.files) diagShare();
+    if (diag?.wav) diagShare();
     else if (!diag?.rec) diagStart();
   });
+  // Marcas de un toque mientras se graba: dicen qué hiciste en ese momento.
+  ui.diagMarks.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b || !diag?.rec) return;
+    diagLog('marca', { texto: b.textContent });
+    b.classList.add('marked'); setTimeout(() => b.classList.remove('marked'), 400);
+  });
+  // Cada toque en un control queda registrado (antes de que cambie su texto).
+  document.addEventListener('click', e => {
+    const c = e.target.closest('button,select');
+    if (c && diag?.rec && !c.closest('#diagBar')) diagLog('toque', { control: c.id, texto: c.textContent.trim().slice(0, 40) });
+  }, true);
+  document.addEventListener('change', e => {
+    const c = e.target;
+    if (diag?.rec && c.id) diagLog('cambio', { control: c.id, valor: c.value });
+  }, true);
 }
 
 // ---- Interfaz ----
@@ -611,6 +685,7 @@ function render() {
       : `AUTO iba ${Math.round(Math.abs(e) * 1000)} ms ${e > 0 ? 'adelantado' : 'atrasado'} (${Math.round(Math.abs(e) / phase.period * 100)}% de beat) · AUTO lo corrige`;
   } else ui.state.textContent = autoState;
   drawHistory();
+  diagScreen();   // con ?diag, lo que se ve en pantalla queda en el registro
 }
 
 function drawHistory() {

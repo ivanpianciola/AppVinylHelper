@@ -69,7 +69,13 @@ html.flipped #flip{background:var(--ink);border-color:var(--ink);color:var(--bg)
 #diagBar{display:grid;gap:6px}
 #diagBar[hidden]{display:none}
 #diagBtn{height:44px;background:var(--warn);border-color:var(--warn);color:var(--bg)}
-#diagLinks{display:grid;gap:4px;font-size:14px}#diagLinks a{color:var(--deck-a)}
+#diagLinks{display:grid;gap:4px;font-size:14px}
+#diagMarks{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#diagMarks[hidden],#diagSummary[hidden],#diagNote[hidden]{display:none}
+#diagMarks .btn{height:40px;font-size:14px}
+#diagMarks .btn.marked{background:var(--ok);border-color:var(--ok);color:var(--bg)}
+#diagSummary{margin:0;padding:10px 12px 10px 28px;background:var(--surface);border:2px solid var(--edge);border-radius:12px;font-size:14px;display:grid;gap:4px}
+#diagNote{font:inherit;font-size:16px;color:var(--ink);background:var(--surface);border:2px solid var(--edge);border-radius:12px;padding:8px 10px;width:100%}#diagLinks a{color:var(--deck-a)}
 #input{font-size:13px;color:var(--dim);margin:0;text-align:center}
 #input:empty{display:none}
 #inputSel{width:100%;height:40px}
@@ -130,6 +136,14 @@ button:focus-visible,select:focus-visible{outline:3px solid var(--warn);outline-
 <main>
   <div id="diagBar" hidden>
     <button class="btn" id="diagBtn">Grabar diagnóstico (60 s)</button>
+    <div id="diagMarks" hidden>
+      <button class="btn">Cambié el CUE</button>
+      <button class="btn">Moví el pitch</button>
+      <button class="btn">Suena alineado</button>
+      <button class="btn">Algo raro</button>
+    </div>
+    <ul id="diagSummary" hidden></ul>
+    <textarea id="diagNote" hidden rows="3" placeholder="Nota opcional: qué hiciste o qué viste"></textarea>
     <div id="diagLinks"></div>
   </div>
   <header>
