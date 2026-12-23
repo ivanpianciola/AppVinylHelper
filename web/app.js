@@ -1,13 +1,13 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v22';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v23';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
   bpm: $('bpm'), conf: $('conf'), state: $('state'), raw: $('raw'), level: $('level'), err: $('err'),
   listen: $('listen'), reset: $('reset'), auto: $('auto'), tap: $('tap'), unit: $('unit'),
   fixA: $('fixA'), dual: $('dual'), lanes: $('lanes'), lanesInfo: $('lanesInfo'), input: $('input'), eye: $('eye'),
-  diagBar: $('diagBar'), diagBtn: $('diagBtn'), diagLinks: $('diagLinks'),
+  diagBar: $('diagBar'), diagBtn: $('diagBtn'), diagLinks: $('diagLinks'), inputSel: $('inputSel'),
   range: $('range'), fast: $('fast'), precise: $('precise'), pulse: $('pulse'), ring: $('ring'), history: $('history'),
 };
 
@@ -72,7 +72,10 @@ const pickExternal = list => list.find(d => d.label && d.deviceId !== 'default' 
 /** Abre el audio prefiriendo una entrada externa: iOS no siempre la da por defecto. */
 async function openStream() {
   let s = await navigator.mediaDevices.getUserMedia({ audio: { ...AUDIO } });
-  const ext = pickExternal(await audioInputs());   // los nombres solo se ven después del permiso
+  const list = await audioInputs();   // los nombres solo se ven después del permiso
+  // Prioridad: la entrada que elegiste en el selector (si está conectada); si no, una externa.
+  const chosen = list.find(d => d.deviceId && d.deviceId === prefs.inputId);
+  const ext = chosen || pickExternal(list);
   const cur = s.getAudioTracks()[0];
   if (ext && cur && cur.getSettings().deviceId !== ext.deviceId && cur.label !== ext.label) {
     try {
@@ -306,7 +309,21 @@ function refreshTapPeriod() {
     tapPhase.anchor += Math.floor((now - tapPhase.anchor) / tapPhase.period) * tapPhase.period;
   tapPhase.period = P;
 }
+/** Menú para elegir la entrada a mano; solo aparece si el iPhone ofrece más de una. */
+async function refreshInputSelect() {
+  const list = (await audioInputs()).filter(d => d.label);
+  const cur = stream?.getAudioTracks()[0]?.getSettings?.().deviceId;
+  ui.inputSel.hidden = list.length < 2;
+  ui.inputSel.innerHTML = '';
+  for (const d of list) {
+    const o = document.createElement('option');
+    o.value = d.deviceId; o.textContent = d.label; o.selected = d.deviceId === cur;
+    ui.inputSel.append(o);
+  }
+  return list;
+}
 function updateInputLabel() {
+  refreshInputSelect();
   const label = stream?.getAudioTracks()[0]?.label;
   if (!label) return;
   // "Estéreo" solo si los dos lados traen audio; un canal mudo cuenta como mono.
@@ -494,7 +511,7 @@ function drawLanes(bBpm, ok) {
 // Graba 30 s del audio que entra y todo lo que la app calcula, para analizarlo fuera del teléfono.
 // Nada sale del iPhone salvo que lo compartas tú.
 const DIAG = new URLSearchParams(location.search).has('diag');
-const DIAG_SECONDS = 30;
+const DIAG_SECONDS = 60;
 let diag = null;   // { rec, t0, sr, chunks, n, log, files }
 function diagLog(type, data) {
   if (diag?.rec) diag.log.push({ t: +(performance.now() / 1000 - diag.t0).toFixed(3), tipo: type, ...data });
@@ -508,6 +525,7 @@ function diagAudio(samples, msg) {
 function diagStart() {
   if (!listening || !ctx) { ui.err.textContent = 'Toca Escuchar antes de grabar el diagnóstico.'; return; }
   diag = { rec: true, t0: performance.now() / 1000, sr: ctx.sampleRate, chunks: [], n: 0, log: [], files: null };
+  audioInputs().then(list => diagLog('entradas', { lista: list.map(d => ({ nombre: d.label, id: (d.deviceId || '').slice(0, 8), grupo: (d.groupId || '').slice(0, 8) })) }));
   diagLog('inicio', { entrada: stream?.getAudioTracks()[0]?.label, canales: inputChannels,
     ajustesPista: stream?.getAudioTracks()[0]?.getSettings?.(), ajuste: cal, a: deckA?.bpm ?? null, modo: mode });
 }
@@ -679,6 +697,11 @@ ui.reset.addEventListener('click', () => {
 ui.tap.addEventListener('pointerdown', e => { e.preventDefault(); onTap(); });
 ui.auto.addEventListener('click', () => { diagLog('auto', { error: autoError() }); exitTap(true); render(); });
 ui.fixA.addEventListener('click', toggleDeckA);
+ui.inputSel.addEventListener('change', () => {
+  prefs.inputId = ui.inputSel.value; savePrefs();
+  diagLog('elegirEntrada', { nombre: ui.inputSel.selectedOptions[0]?.textContent });
+  switchInput();
+});
 ui.eye.addEventListener('click', () => { prefs.help = prefs.help === false; savePrefs(); renderDecks(); });
 const applyConfig = () => {
   detector && detector.setConfig(config());
@@ -700,6 +723,7 @@ navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (stream) s
 // una entrada externa conectada y, si la hay, se pasa a ella.
 setInterval(async () => {
   if (!listening || !stream || !BUILT_IN.test(stream.getAudioTracks()[0]?.label || '')) return;
+  if (prefs.inputId && stream.getAudioTracks()[0]?.getSettings?.().deviceId === prefs.inputId) return;   // lo elegiste tú
   if (pickExternal(await audioInputs())) switchInput();
 }, 3000);
 

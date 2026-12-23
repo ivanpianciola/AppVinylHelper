@@ -83,7 +83,7 @@ swift test -c release -Xswiftc -enable-testing
 - **Fijar A / escala A–B**: con el disco que suena medido, toca **Fijar A**. Pon CUE en el disco que entra (B): la escala muestra las rayas de A arriba (fijas) y las de B abajo, alineadas en la primera; si B va más rápido se juntan, si va más lento se separan (la diferencia se dibuja ×10). Cuando coinciden, todo se pone verde. El texto dice cuánto subir o bajar el pitch; el ojo lo oculta. **A ✕** suelta A.
 
 ### Diagnóstico
-Abre la app con `?diag` al final de la dirección (`…/AppVinylHelper/?diag`). Aparece un botón amarillo **Grabar diagnóstico (30 s)**: con la app escuchando, graba el audio que entra y todo lo que la app calcula (cada lectura, toques, Fijar A). Al terminar, **Compartir diagnóstico** genera un `.wav` y un `.json` para analizarlos fuera del teléfono. Nada sale del iPhone salvo que lo compartas.
+Abre la app con `?diag` al final de la dirección (`…/AppVinylHelper/?diag`). Aparece un botón amarillo **Grabar diagnóstico (60 s)**: con la app escuchando, graba el audio que entra y todo lo que la app calcula (cada lectura, toques, Fijar A). Al terminar, **Compartir diagnóstico** genera un `.wav` y un `.json` para analizarlos fuera del teléfono. Nada sale del iPhone salvo que lo compartas.
 
 ### Escuchar los auriculares por cable
 Para medir el disco que tienes en CUE, la salida de auriculares del mixer puede entrar al iPhone por cable (con un divisor para seguir escuchando). Ojo con dos cosas:
