@@ -1,6 +1,6 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v23';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v24';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -385,6 +385,7 @@ function pendingTaps() {
 // y se mide en vivo. La escala de abajo compara los dos: rayas fijas de A arriba y las de B abajo,
 // alineadas en la primera; si B es más rápido se juntan, si es más lento se separan.
 let deckA = null;          // { bpm, at }
+const MIC_WARN = 'Estás usando el micrófono del iPhone: escucha la sala (el disco A), no el CUE. Para medir B conecta el iRig.';
 const GAIN = 10;           // la diferencia se dibuja ×10 para que 0,5 % de pitch se vea…
 const LINES = 8;
 let laneShown = null;      // separación dibujada: se acerca de a poco a la real para que se deslice
@@ -446,6 +447,7 @@ function toggleDeckA() {
 
 function renderDecks() {
   const on = deckA != null;
+  if (!on && ui.err.textContent === MIC_WARN) ui.err.textContent = '';
   ui.dual.hidden = !on;
   document.querySelector('main').classList.toggle('dual', on);
   ui.fixA.setAttribute('aria-pressed', String(on));
@@ -453,6 +455,11 @@ function renderDecks() {
   if (!on) return;
   const b = liveBpm();
   let text = '', ok = false;
+  // Con A fijado y el micrófono del iPhone, "B" es la sala (el disco A por el MASTER), no el CUE:
+  // en diagnósticos reales eso mostró "Mismo tempo" con B a 116 en los auriculares.
+  const micOnly = listening && BUILT_IN.test(stream?.getAudioTracks()[0]?.label || '');
+  if (micOnly && (!ui.err.textContent || ui.err.textContent === MIC_WARN)) ui.err.textContent = MIC_WARN;
+  else if (!micOnly && ui.err.textContent === MIC_WARN) ui.err.textContent = '';
   if (b == null) text = listening ? 'Pon CUE en el disco B…' : 'Toca Escuchar para medir B';
   else {
     const d = b - deckA.bpm, pitch = (deckA.bpm / b - 1) * 100;
