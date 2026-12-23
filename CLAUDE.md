@@ -1,5 +1,8 @@
 # VinylBPM: reglas del proyecto
 
+Antes de trabajar, leer `docs/PROYECTO.md`: estado actual, hallazgos de los diagnósticos reales del usuario,
+pendientes y cómo probar y publicar. Actualizarlo al cerrar cada tanda de cambios.
+
 ## Textos de la interfaz
 - Español con tuteo ("Toca Escuchar", "Baja el pitch"), nunca voseo.
 - **Toda frase empieza con mayúscula**, también cada frase después de un separador "·" o de un punto:

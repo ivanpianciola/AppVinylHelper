@@ -1,0 +1,30 @@
+const { chromium, devices } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${process.argv[2]}`] });
+  const ctx = await browser.newContext({ ...devices['iPhone 13'], permissions: ['microphone'] });
+  await ctx.addInitScript(() => {   // como tu iPhone: solo el micrófono
+    const md = navigator.mediaDevices, gum = md.getUserMedia.bind(md);
+    md.enumerateDevices = async () => [{ kind: 'audioinput', deviceId: 'mic', label: 'Micrófono del iPhone' }];
+    md.getUserMedia = async () => { const s = await gum({ audio: true }); Object.defineProperty(s.getAudioTracks()[0], 'label', { get: () => 'Micrófono del iPhone' }); return s; };
+  });
+  const page = await ctx.newPage(); page.on('pageerror', e => console.log('ERR', e.message));
+  await page.goto('http://127.0.0.1:8765/?diag=20');
+  console.log('botón:', await page.textContent('#diagBtn'));
+  await page.tap('#listen'); await page.waitForTimeout(7000);
+  await page.tap('#diagBtn'); await page.waitForTimeout(500);
+  console.log('marcas visibles:', await page.isVisible('#diagMarks'));
+  await page.tap('#fixA'); await page.waitForTimeout(1500);
+  await page.tap('#diagMarks >> text=Cambié el CUE'); await page.waitForTimeout(3000);
+  await page.tap('#diagMarks >> text=Moví el pitch'); await page.selectOption('#range', '90');
+  await page.waitForTimeout(16000);
+  console.log('al terminar:', await page.textContent('#diagBtn'), '| nota visible:', await page.isVisible('#diagNote'));
+  console.log('resumen en pantalla:\n  - ' + (await page.$$eval('#diagSummary li', l => l.map(x => x.textContent))).join('\n  - '));
+  await page.fill('#diagNote', 'Parlantes apagados, aire acondicionado de fondo');
+  await page.tap('#diagBtn'); await page.waitForTimeout(800);
+  const j = await page.evaluate(async () => JSON.parse(await window.__vinylbpm.diag.files[1].text()));
+  const tipos = {}; j.registro.forEach(x => tipos[x.tipo] = (tipos[x.tipo] || 0) + 1);
+  console.log('nota:', j.nota, '| tipos registrados:', JSON.stringify(tipos));
+  console.log('ejemplo pantalla:', JSON.stringify(j.registro.filter(x => x.tipo === 'pantalla').at(-1)));
+  console.log('toques:', JSON.stringify(j.registro.filter(x => x.tipo === 'toque' || x.tipo === 'cambio' || x.tipo === 'marca').map(x => x.tipo + ':' + (x.texto || x.valor))));
+  await browser.close();
+})();
