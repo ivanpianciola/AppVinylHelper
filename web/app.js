@@ -1,6 +1,6 @@
 import { BPMDetector, TapTempo } from './bpm-core.js';
 
-const VERSION_TAG = 'v21';   // igual que VERSION en sw.js
+const VERSION_TAG = 'v22';   // igual que VERSION en sw.js
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -91,6 +91,9 @@ async function start() {
   // Si el micrófono sigue abierto desde la última vez (Parar solo pausa), se retoma sin volver a pedir permiso.
   // Pero si mientras estaba parada se conectó o desconectó algo (el iRig), se abre de nuevo.
   if (stream && sigOf(await audioInputs()) !== devicesSig) release();
+  // Si lo abierto es el micrófono del iPhone, se abre de nuevo: iOS no siempre avisa que se conectó
+  // el iRig, y en un diagnóstico real la app siguió escuchando la sala con el iRig ya enchufado.
+  else if (stream && BUILT_IN.test(stream.getAudioTracks()[0]?.label || '')) release();
   if (stream && ctx && node && stream.getAudioTracks()[0]?.readyState === 'live') {
     try {
       lastSignal = performance.now(); levelDb = null;
@@ -687,12 +690,18 @@ ui.fast.addEventListener('click', () => { windowSeconds = 6; prefs.window = 6; s
 ui.precise.addEventListener('click', () => { windowSeconds = 10; prefs.window = 10; savePrefs(); applyConfig(); });
 
 // Al enchufar o desenchufar el cable cambia la entrada: reabrimos el audio para tomar la nueva.
-navigator.mediaDevices?.addEventListener?.('devicechange', async () => {
-  if (!stream) return;
+async function switchInput() {
   const was = listening;
   release();
   if (was) { await start(); ui.err.textContent = 'Cambió la entrada de audio.'; }
-});
+}
+navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (stream) switchInput(); });
+// Por si iOS no avisa: mientras se escucha con el micrófono del iPhone, cada 3 s se revisa si hay
+// una entrada externa conectada y, si la hay, se pasa a ella.
+setInterval(async () => {
+  if (!listening || !stream || !BUILT_IN.test(stream.getAudioTracks()[0]?.label || '')) return;
+  if (pickExternal(await audioInputs())) switchInput();
+}, 3000);
 
 document.addEventListener('visibilitychange', async () => {
   // Parada y en segundo plano: soltamos el micrófono (iOS lo cortaría igual).
